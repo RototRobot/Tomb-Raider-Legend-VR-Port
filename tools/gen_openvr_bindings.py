@@ -37,6 +37,9 @@ CONTROLLERS = {
     },
     'knuckles': {
         'desc': 'Valve Index controllers',
+        # SteamVR's Index profile calls the stick "thumbstick"; the others
+        # call it "joystick" (1.1.0 report: Index sticks did nothing).
+        'stick': 'thumbstick',
         'buttons': {'left': {'a': 'primary', 'b': 'secondary',
                              'trackpad': 'trackpad'},
                     'right': {'a': 'primary', 'b': 'secondary',
@@ -97,8 +100,9 @@ def bindings(controller, spec):
                  'click': {'output': action('stick_click_' + side)}}
         if touch:
             stick['touch'] = {'output': action('thumb_touch_' + side)}
-        sources.append({'path': hand + '/input/joystick', 'mode': 'joystick',
-                        'inputs': stick})
+        sources.append({'path': '%s/input/%s' % (hand,
+                                                  spec.get('stick', 'joystick')),
+                        'mode': 'joystick', 'inputs': stick})
         trigger = {'pull': {'output': action('trigger_' + side)}}
         if touch:
             trigger['touch'] = {'output': action('trigger_touch_' + side)}

@@ -6,7 +6,7 @@
     "/actions/trlvr": {
       "sources": [
         {
-          "path": "/user/hand/left/input/joystick",
+          "path": "/user/hand/left/input/thumbstick",
           "mode": "joystick",
           "inputs": {
             "position": {
@@ -78,7 +78,7 @@
           }
         },
         {
-          "path": "/user/hand/right/input/joystick",
+          "path": "/user/hand/right/input/thumbstick",
           "mode": "joystick",
           "inputs": {
             "position": {

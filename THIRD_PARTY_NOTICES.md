@@ -10,7 +10,8 @@ dxbc-spirv, libdisplay-info) keep their own licences in their folders.
 
 ## OpenVR (`third_party/openvr/`)
 
-`openvr.h` and the 32-bit `openvr_api.dll` from Valve's
+`openvr.h` (SDK 2.12.14, so that older SteamVR versions work too) and the
+32-bit `openvr_api.dll` from Valve's
 [OpenVR SDK](https://github.com/ValveSoftware/openvr).
 BSD 3-Clause licence; see `third_party/openvr/LICENSE`. Used when OpenXR is
 not available.

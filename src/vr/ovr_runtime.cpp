@@ -8,6 +8,7 @@
 #include <vulkan/vulkan.h>
 #include <openvr.h>
 
+#include <cctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -33,6 +34,8 @@ namespace trlvr
         typedef void* (__cdecl* PFN_GetGenericInterface)(const char*, vr::EVRInitError*);
         typedef bool(__cdecl* PFN_IsHmdPresent)();
         typedef const char* (__cdecl* PFN_GetInitErrorAsEnglishDescription)(vr::EVRInitError);
+        typedef bool(__cdecl* PFN_IsInterfaceVersionValid)(const char*);
+        typedef bool(__cdecl* PFN_GetRuntimePath)(char*, uint32_t, uint32_t*);
 
         HMODULE g_dll = nullptr;
         PFN_InitInternal2 p_InitInternal2 = nullptr;
@@ -40,6 +43,8 @@ namespace trlvr
         PFN_GetGenericInterface p_GetGenericInterface = nullptr;
         PFN_IsHmdPresent p_IsHmdPresent = nullptr;
         PFN_GetInitErrorAsEnglishDescription p_ErrorText = nullptr;
+        PFN_IsInterfaceVersionValid p_IsInterfaceVersionValid = nullptr;
+        PFN_GetRuntimePath p_GetRuntimePath = nullptr;
 
         vr::IVRSystem* g_system = nullptr;
         vr::IVRCompositor* g_comp = nullptr;
@@ -97,6 +102,8 @@ namespace trlvr
             p_GetGenericInterface = (PFN_GetGenericInterface)GetProcAddress(g_dll, "VR_GetGenericInterface");
             p_IsHmdPresent = (PFN_IsHmdPresent)GetProcAddress(g_dll, "VR_IsHmdPresent");
             p_ErrorText = (PFN_GetInitErrorAsEnglishDescription)GetProcAddress(g_dll, "VR_GetVRInitErrorAsEnglishDescription");
+            p_IsInterfaceVersionValid = (PFN_IsInterfaceVersionValid)GetProcAddress(g_dll, "VR_IsInterfaceVersionValid");
+            p_GetRuntimePath = (PFN_GetRuntimePath)GetProcAddress(g_dll, "VR_GetRuntimePath");
             if (!p_InitInternal2 || !p_GetGenericInterface || !p_ShutdownInternal)
             {
                 set_error("openvr_api.dll is missing the entry points we need");
@@ -109,7 +116,172 @@ namespace trlvr
         {
             vr::EVRInitError err = vr::VRInitError_None;
             void* p = p_GetGenericInterface(version, &err);
+            if (err != vr::VRInitError_None || !p)
+                log("openvr: %s not available: %s", version,
+                    p_ErrorText ? p_ErrorText(err) : "unknown error");
             return err == vr::VRInitError_None ? p : nullptr;
+        }
+
+        // The newest version of an interface the installed SteamVR answers
+        // to (1.1.0 report: a Reverb G2 on the WMR portal got neither
+        // interface, with VR_Init itself succeeding). 0 = none in the range.
+        int newest_interface(const char* name, int from, int to)
+        {
+            if (!p_IsInterfaceVersionValid)
+                return 0;
+            for (int v = to; v >= from; --v)
+            {
+                char text[64]{};
+                sprintf_s(text, "%s_%03d", name, v);
+                if (p_IsInterfaceVersionValid(text))
+                    return v;
+            }
+            return 0;
+        }
+
+        // A whole small text file, or empty.
+        std::string read_text(const char* path)
+        {
+            std::string text;
+            FILE* f = nullptr;
+            if (fopen_s(&f, path, "rb") || !f)
+                return text;
+            char buffer[4096];
+            size_t got;
+            while (text.size() < (1u << 22) &&
+                   (got = fread(buffer, 1, sizeof(buffer), f)) > 0)
+                text.append(buffer, got);
+            fclose(f);
+            return text;
+        }
+
+        void log_lines(const char* prefix, const std::string& text,
+                       size_t first)
+        {
+            while (first < text.size())
+            {
+                size_t end = text.find('\n', first);
+                if (end == std::string::npos)
+                    end = text.size();
+                std::string line = text.substr(first, end - first);
+                while (!line.empty() && (line.back() == '\r' ||
+                                         line.back() == ' ' ||
+                                         line.back() == '\t'))
+                    line.pop_back();
+                if (!line.empty())
+                    log("%s%.300s", prefix, line.c_str());
+                first = end + 1;
+            }
+        }
+
+        std::string openvr_paths_file()
+        {
+            char base[MAX_PATH]{};
+            if (!GetEnvironmentVariableA("LOCALAPPDATA", base, MAX_PATH))
+                return std::string();
+            return std::string(base) + "\\openvr\\openvrpaths.vrpath";
+        }
+
+        // What decides whether SteamVR can run here, before it is asked to
+        // (the WMR report of 2026-10-31 could not be told apart without it).
+        void log_environment()
+        {
+            typedef LONG(WINAPI* PFN_RtlGetVersion)(OSVERSIONINFOW*);
+            OSVERSIONINFOW os{};
+            os.dwOSVersionInfoSize = sizeof(os);
+            const auto get_version = (PFN_RtlGetVersion)GetProcAddress(
+                GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+            if (get_version && get_version(&os) == 0)
+                log("openvr: Windows %lu.%lu build %lu", os.dwMajorVersion,
+                    os.dwMinorVersion, os.dwBuildNumber);
+
+            log_lines("openvr: openvrpaths: ",
+                      read_text(openvr_paths_file().c_str()), 0);
+
+            char path[MAX_PATH]{};
+            uint32_t needed = 0;
+            if (!p_GetRuntimePath ||
+                !p_GetRuntimePath(path, sizeof(path), &needed))
+            {
+                log("openvr: no SteamVR runtime path");
+                return;
+            }
+            log("openvr: SteamVR at %s", path);
+            const std::string root(path);
+            log_lines("openvr: SteamVR version: ",
+                      read_text((root + "\\bin\\version.txt").c_str()), 0);
+            log("openvr: 32-bit OpenXR manifest steamxr_win32.json %s",
+                GetFileAttributesA((root + "\\steamxr_win32.json").c_str()) !=
+                        INVALID_FILE_ATTRIBUTES ? "present" : "NOT present");
+
+            // The headset drivers beside it.
+            WIN32_FIND_DATAA found{};
+            const HANDLE find = FindFirstFileA(
+                (root + "\\..\\*").c_str(), &found);
+            if (find != INVALID_HANDLE_VALUE)
+            {
+                do
+                {
+                    std::string name(found.cFileName);
+                    for (char& c : name)
+                        c = (char)tolower((unsigned char)c);
+                    if (name.find("mixed") != std::string::npos ||
+                        name.find("wmr") != std::string::npos ||
+                        name.find("oasis") != std::string::npos)
+                        log("openvr: headset driver folder: %s",
+                            found.cFileName);
+                }
+                while (FindNextFileA(find, &found));
+                FindClose(find);
+            }
+            log("openvr: VR_IsHmdPresent says %s", p_IsHmdPresent
+                ? (p_IsHmdPresent() ? "yes" : "no") : "(not available)");
+        }
+
+        // SteamVR's own log of this game, for why it refused.
+        void log_steamvr_tail()
+        {
+            const std::string paths = read_text(openvr_paths_file().c_str());
+            const size_t key = paths.find("\"log\"");
+            const size_t bracket = key == std::string::npos
+                ? key : paths.find('[', key);
+            const size_t open = bracket == std::string::npos
+                ? bracket : paths.find('"', bracket);
+            const size_t close = open == std::string::npos
+                ? open : paths.find('"', open + 1);
+            if (close == std::string::npos)
+                return;
+            std::string dir;
+            for (size_t i = open + 1; i < close; ++i)
+            {
+                if (paths[i] == '\\' && paths[i + 1] == '\\')
+                    ++i;
+                dir += paths[i];
+            }
+            const std::string file = dir + "\\vrclient_trl_vr.txt";
+            const std::string text = read_text(file.c_str());
+            if (text.empty())
+            {
+                log("openvr: no SteamVR log at %s", file.c_str());
+                return;
+            }
+            size_t first = text.size();
+            for (int lines = 0; lines < 40 && first > 0; ++lines)
+            {
+                const size_t at = text.rfind('\n', first - 1);
+                first = at == std::string::npos ? 0 : at;
+            }
+            log("openvr: the end of %s:", file.c_str());
+            log_lines("openvr:   | ", text, first);
+        }
+
+        void log_runtime()
+        {
+            log("openvr: needs %s and %s; this SteamVR answers up to "
+                "IVRSystem_%03d, IVRCompositor_%03d (0 = none found)",
+                vr::IVRSystem_Version, vr::IVRCompositor_Version,
+                newest_interface("IVRSystem", 12, 40),
+                newest_interface("IVRCompositor", 15, 45));
         }
 
         // DXVK reads the Vulkan extensions the runtime needs from the
@@ -417,6 +589,7 @@ namespace trlvr
             return true;
         if (!load_dll())
             return false;
+        log_environment();
         if (p_IsHmdPresent && !p_IsHmdPresent())
         {
             set_error("no headset detected");
@@ -428,15 +601,39 @@ namespace trlvr
         {
             set_error("VR_Init failed: %s",
                       p_ErrorText ? p_ErrorText(err) : "unknown error");
+            log_steamvr_tail();
             return false;
         }
         g_initialised = true;
-        g_system = (vr::IVRSystem*)get_interface(vr::IVRSystem_Version);
-        g_comp = (vr::IVRCompositor*)get_interface(vr::IVRCompositor_Version);
+        log_runtime();
+        // A few tries: a compositor still starting is a refusal too, and
+        // the log then shows whether waiting changes the answer.
+        for (int attempt = 0; attempt < 4 && (!g_system || !g_comp); ++attempt)
+        {
+            if (attempt)
+            {
+                Sleep(1000);
+                log("openvr: asking again (try %d of 4)", attempt + 1);
+            }
+            if (!g_system)
+                g_system = (vr::IVRSystem*)get_interface(vr::IVRSystem_Version);
+            if (!g_comp)
+                g_comp = (vr::IVRCompositor*)get_interface(
+                    vr::IVRCompositor_Version);
+        }
         if (!g_system || !g_comp)
         {
-            set_error("could not get %s / %s", vr::IVRSystem_Version,
-                      vr::IVRCompositor_Version);
+            if (p_IsInterfaceVersionValid &&
+                (!p_IsInterfaceVersionValid(vr::IVRSystem_Version) ||
+                 !p_IsInterfaceVersionValid(vr::IVRCompositor_Version)))
+                set_error("SteamVR is too old for %s / %s -- update SteamVR",
+                          vr::IVRSystem_Version, vr::IVRCompositor_Version);
+            else
+                set_error("could not get %s%s%s", g_system ? "" :
+                          vr::IVRSystem_Version,
+                          !g_system && !g_comp ? " / " : "",
+                          g_comp ? "" : vr::IVRCompositor_Version);
+            log_steamvr_tail();
             return false;
         }
         // Seated: the origin is where the head was at the last reset, as
@@ -570,6 +767,7 @@ namespace trlvr
         return true;
     }
 
+    bool ovr_aim_pose(int, TrackedPose*) { return false; }
     bool ovr_frame_begun() { return g_frame_begun; }
     bool ovr_frame_should_render() { return g_frame_begun; }
     double ovr_frame_wait_ms() { return g_wait_ms; }

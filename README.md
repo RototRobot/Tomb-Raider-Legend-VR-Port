@@ -17,10 +17,10 @@ available.
 > about that.
 
 > [!NOTE]
-> **Version 1.1.0.** It is playable from start to finish in third person and
+> **Version 1.2.0.** It is playable from start to finish in third person and
 > most of the way in first person. Bug reports with logs are very welcome; see
 > [Troubleshooting](#troubleshooting). What changed is in
-> [`release/RELEASE_NOTES_1.1.0.md`](release/RELEASE_NOTES_1.1.0.md).
+> [`release/RELEASE_NOTES_1.2.0.md`](release/RELEASE_NOTES_1.2.0.md).
 
 > [!IMPORTANT]
 > **Windows may block this mod from running.**
@@ -54,18 +54,20 @@ her shoulder.
 - **Tomb Raider: Legend** for PC: the Steam or the GOG release
 - A PC VR headset with two tracked motion controllers
 - An **OpenXR runtime** that runs 32-bit games (SteamVR's does), or **SteamVR**
-  for the OpenVR fallback
+  for the OpenVR fallback (SteamVR 2.12 or newer)
 - A GPU with Vulkan support (DXVK translates the game's Direct3D 9 to Vulkan)
 - Windows
 
-Developed and tested on an **HP Reverb G2**. Bindings ship for Oculus Touch,
+Developed and tested on an **HP Reverb G2**, and on a **Meta Quest 3** over
+Virtual Desktop (its OpenXR runtime, VDXR). Bindings ship for Oculus Touch,
 Valve Index, WMR and Reverb G2 controllers. Nothing is specific to one headset:
 field of view, IPD and render resolution are all read from the runtime at
 start-up.
 
 **OpenXR or OpenVR.** `vr_runtime = auto` (the default) uses OpenXR and falls
-back to OpenVR / SteamVR if OpenXR cannot start. Delete `openxr_loader.dll`, or
-set `vr_runtime = openvr`, to always use OpenVR. The hands sit in the same
+back to OpenVR / SteamVR if OpenXR cannot start. Choose one in the settings
+panel (VR runtime section) or with `vr_runtime = openxr` / `openvr`, then
+restart the game; delete `openxr_loader.dll` to always use OpenVR. The hands sit in the same
 place under both. The main menu shows the version and the runtime in use.
 
 ---
@@ -90,7 +92,8 @@ place under both. The main menu shows the version and the runtime in use.
 - **Picture controls**: brightness and contrast for the headset image, which
   follow the game's own brightness setting by default.
 - **Movies at their real shape**: the 4:3 movies are no longer squeezed on the
-  movie screen.
+  movie screen. `[vr] movie_widen_4x3 = 0` (System tab: "Movies and their
+  menus at 4:3") turns this off and lets them fill the view again.
 
 
 ### Third person (default)
@@ -101,6 +104,10 @@ place under both. The main menu shows the version and the runtime in use.
 - **Camera collision** keeps the view out of rock and walls.
 - **Smooth view changes**: switching between the camera styles and first
   person glides instead of cutting (`view_transition_seconds`).
+- **Recentre to your defaults**: each view's zoom, height, side and scale in
+  Settings > Cameras are where a recentre (F1, or the stick) puts it back, and
+  the shoulder and board cameras swing round behind Lara
+  (`recenter_behind_lara`).
 - **Scale, zoom and side by hand**: turn your off hand palm up to bring out
   three sliders: the size of the world, the camera nearer or farther, and the
   camera to the left or right of Lara (over either shoulder). Touch a knob
@@ -171,7 +178,9 @@ place under both. The main menu shows the version and the runtime in use.
 ### Interface and comfort
 
 - **HUD on its own layer**, drawn at a comfortable size with a gentle head
-  follow; menus are world-locked panels you can look around.
+  follow, and by default locked at a set height so you glance down at it like
+  a dashboard (`hud_lock_height`, `hud_height_degrees`); menus are
+  world-locked panels you can look around.
 - **World markers** (caution icons, grapple targets, lock-on) are placed at
   their real position in the world, not on a flat screen.
 - **Prompts speak VR**: tutorial and context prompts name the VR controller
@@ -277,9 +286,9 @@ and starts that. The original `trl.exe` is never modified.
 
 ## Controls
 
-A fresh install starts in third person with **immersive controls** on (see
-below) and the radial gear menu. Every button below still works there except
-where a gesture replaces it. With `immersive_controls = 0` you get the
+A fresh install starts in third person with `control_scheme = interaction`
+(the layout below), hands on your controllers and the radial gear menu. With
+`hands_on_controllers = 0` and `gesture_controls = 0` you get the
 **classic layout**: the VR controllers send the game's own keyboard and mouse
 controls, so everything the game can do has a button. Defaults for Oculus
 Touch-style controllers (Reverb G2, Quest, Rift):
@@ -308,9 +317,34 @@ Index, WMR and per-controller details are in
 [`release/VR CONTROLLER BINDINGS.txt`](release/VR%20CONTROLLER%20BINDINGS.txt).
 The keyboard keeps working alongside the controllers, and **F1** recentres.
 
+The **controller** scheme (Settings > Controls) changes some of these in third person: left
+stick double click recentres and holding it opens the gear menu; right stick
+click recentres, double click opens the PDA and a hold (0.4 s) switches the
+view; the right stick orbits and zooms; X is accurate aim. Holding the right
+stick in and pushing zooms in classic, sets the seat height in shoulder, and
+in board sets the seat height (up/down) and world scale (left/right). Settings > Controls
+> Button layout shows the live table for any view. `control_scheme =
+interaction`, the default, is the click-for-weapon, long-press-for-view layout.
+
+### Alternate control scheme
+
+`control_scheme = alternate` (Settings > Controls; formerly `underworld`) matches the Underworld VR
+mod. Differences from the table above:
+
+| Control | Action |
+|---|---|
+| Left trigger | Combat lock-on |
+| Right grip | Action, interact |
+| Hold the left stick in and push it | Gear: up medipack, right binoculars, down weapon, left light |
+| X | Recentre (double click: PDA) |
+| Right stick click | Accurate aim (hold: switch view) |
+| Both stick clicks | Recentre |
+
+First-person gestures, when on, replace these as they do the other layouts.
+
 ### Immersive controls
 
-With `immersive_controls = 1` the grips become your hands. In first person:
+With `gesture_controls = 1` (the default) the grips become your hands. In first person:
 holsters at the hips and over the shoulders, gear on the belt, pouches on the
 chest, the light on a left-hand grip at the left chest, and climbing with your
 hands. The action trigger aims with a gun out and acts otherwise. X, the long
@@ -347,7 +381,7 @@ Settings live in **`trlvr.ini`** beside the game, written on first run. Every
 key is explained in the file itself. Missing settings are added on start-up;
 values you chose are never replaced. Edit the file with the game closed.
 
-**Third person with immersive controls is the default**, and the right-stick
+**Third person is the default**, and the right-stick
 long press steps through classic, shoulder, board and first person
 (`third_person_mode = all`). To start in first person:
 
@@ -355,13 +389,9 @@ long press steps through classic, shoulder, board and first person
 [vr]
 first_person = 1
 first_person_tracked_hands = 1
-
-[controls]
-immersive_controls = 1
 ```
 
-`first_person` only sets the view you start in. With immersive controls on,
-**long-press the right stick** (or press `\` on the keyboard) to switch between
+`first_person` only sets the view you start in. **Hold the right stick** (or press `\` on the keyboard) to switch between
 first and third person at any time in gameplay.
 
 ### The settings most worth knowing
@@ -370,11 +400,12 @@ first and third person at any time in gameplay.
 |---|---|---|
 | `first_person` | `0` | First-person view through Lara's eyes |
 | `first_person_tracked_hands` | `1` | Lara's hands follow your controllers (first person) |
-| `immersive_controls` | `1` | Hand gestures: holsters, belt gear, pouches, hand climbing, gear menu; `0` = the classic button layout |
-| `first_person_body` | `hands` | `full` draws Lara's whole body below the view |
+| `control_scheme` | `interaction` | `interaction`, `controller` or `alternate` (see Controls) |
+| `hands_on_controllers` / `gesture_controls` | `1` | Lara's hands follow your controllers (needed for god mode), and first-person body gestures: holsters, belt gear, pouches, hand climbing. Both `0` = the classic button layout. (An INI with only the old `immersive_controls` sets both.) |
+| `first_person_body` | `full` | `full` draws Lara's whole body below the view; `hands` only her hands |
 | `third_person_mode` | `all` | `classic`, `shoulder` or `board`; `all` makes the right-stick long press cycle classic → shoulder → board → first person |
 | `left_handed` | `0` | Main hand on the left; swaps the triggers' roles |
-| `cutscene_mode` | `normal` | `theatre` shows cutscenes through a window fixed in the room |
+| `cutscene_mode` | `normal` | `theatre` shows cutscenes through a window fixed in the room; `normal` plays them in the world |
 | `gameplay_theatre` | `0` | Third-person play through the same window (`board` excluded) |
 | `theatre_backdrop` | `000000` | Colour of the room round the window (a chroma-key colour suits passthrough) |
 | `board_diorama` | `0` | `board` camera: the world in an open box you can grab and move |
@@ -402,8 +433,15 @@ first and third person at any time in gameplay.
 | `camera_collision` | `1` | Third-person view stops short of walls |
 | `wall_touch` | `1` | Third person: Lara runs her hand along walls she walks beside |
 | `gear_menu` | `radial` | Immersive third person: `radial` = click the left stick and push towards an item; `cross` = the 3D gear cross |
-| `ui_scale` | `0.6` | Size of the HUD and menus |
-| `hud_follow` | `0.85` | How closely the HUD follows your head (1 = locked) |
+| `first_person_arm_stretch` | `1` | Full-body first person: how much Lara's arms may lengthen to reach your controllers (1 = off, up to 2) |
+| `god_stretch_range` | `0` | Board view: metres your god hands reach out past your real arm (0 = off) |
+| `ui_scale` | `0.6` | Size of menus, loading screens and movies |
+| `hud_scale` | `0.6` | Size of the gameplay HUD |
+| `binocular_scale` | `0.6` | Size of the binocular viewfinder |
+| `hud_follow_degrees` | `90` | The gameplay HUD stays put while you look within this many degrees of it, then glides back in front (0 = use `hud_follow`) |
+| `hud_follow` | `0.85` | With `hud_follow_degrees = 0`: how closely the HUD follows your head (1 = locked) |
+| `hud_lock_height` / `hud_height_degrees` | `1` / `10` | The HUD turns with you but stays at this height (degrees from level; negative is below), like a dashboard |
+| `recenter_behind_lara` | `1` | A recentre also swings the shoulder and board cameras round behind Lara |
 | `fsaa` | `on` | The game's anti-aliasing: `on`, `off` or `game` (the Setup dialog's choice) |
 | `msaa` | `4` | Anti-aliasing strength while FSAA is on: `0` (off), `2`, `4` or `8` |
 | `fullscreen_effects` | `off` | The game's glow/bloom: `on`, `off` or `game` |
@@ -501,14 +539,12 @@ build; report problems with it here, not upstream.
 
 - **Next Generation Content is not supported.** Its renderer gives a black
   scene. Keep it off.
-- **Water looks flatter than on a monitor.** The game's water reflection and
-  full-screen water effect only exist for one eye, so they are skipped.
 - **Graphics options can only be changed in the Setup dialog.** Changing them
   in game rebuilds the display, which VR does not survive, so during a level
   those entries are VR settings instead (see
   [Interface and comfort](#interface-and-comfort)).
-- **Cinematics play in third person.** Theatre mode shows them on a screen in
-  the room instead.
+- **Cinematics play in third person.** Theatre mode (`cutscene_mode =
+  theatre`) shows them on a screen in the room instead.
 - **Some wet-rock decals flicker by view angle.** The flat game does the same.
 - **Performance dips in a few busy scenes**, for example animal attacks. The
   `perf:` lines in the log help pin these down.

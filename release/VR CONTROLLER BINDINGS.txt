@@ -6,6 +6,14 @@ The VR controllers send the game's normal keyboard and mouse controls.
 The keyboard and mouse continue to work at the same time. The layout is the
 same under OpenXR (the default) and OpenVR (the fallback).
 
+The tables below are the default "interaction" scheme. With Lara's hands
+on your controllers (the default) the right stick long press switches the
+view instead of using the binoculars (they are in the gear menu).
+[controls] control_scheme = controller (the sticks do everything: right
+stick click recentres, a hold switches view, up/down zooms) or alternate
+(Underworld VR style) select other layouts. Settings panel > Controls >
+Button layout shows the live layout.
+
 SETTINGS PANEL (1.1.0)
 ----------------------
 Reverb G2, WMR, Index   Hold both sticks in for 0.6 s
@@ -107,12 +115,11 @@ The same SteamVR action set remains active in gameplay and menus. This avoids
 the separate menu-binding set that some controllers left completely unbound.
 
 
-OPTIONAL IMMERSIVE MODE
------------------------
-Set this in trlvr.ini and restart the game:
-
-    [controls]
-    immersive_controls = 1
+IMMERSIVE MODE (ON BY DEFAULT)
+------------------------------
+[controls] hands_on_controllers (Lara's hands follow yours) and
+gesture_controls (first-person gestures) are both 1 by default. Set both to
+0 and restart the game for the classic layout above.
 
 Right stick long press      Switch first / third person (\ on the keyboard)
 
