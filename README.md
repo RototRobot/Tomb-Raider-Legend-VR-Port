@@ -17,10 +17,10 @@ available.
 > about that.
 
 > [!NOTE]
-> **Version 1.2.0.** It is playable from start to finish in third person and
+> **Version 1.2.1.** It is playable from start to finish in third person and
 > most of the way in first person. Bug reports with logs are very welcome; see
 > [Troubleshooting](#troubleshooting). What changed is in
-> [`release/RELEASE_NOTES_1.2.0.md`](release/RELEASE_NOTES_1.2.0.md).
+> [`release/RELEASE_NOTES_1.2.1.md`](release/RELEASE_NOTES_1.2.1.md).
 
 > [!IMPORTANT]
 > **Windows may block this mod from running.**
@@ -444,6 +444,8 @@ first and third person at any time in gameplay.
 | `recenter_behind_lara` | `1` | A recentre also swings the shoulder and board cameras round behind Lara |
 | `fsaa` | `on` | The game's anti-aliasing: `on`, `off` or `game` (the Setup dialog's choice) |
 | `msaa` | `4` | Anti-aliasing strength while FSAA is on: `0` (off), `2`, `4` or `8` |
+| `anisotropic_filtering` | `16` | Texture filtering forced on every texture: floors and walls at an angle stay sharp further away. `0` = the game's own, or `2`, `4`, `8` |
+| `sharpening` | `0` | CAS sharpening of the headset image, `0` (off) to `1`; live in the settings panel (System > Picture) |
 | `fullscreen_effects` | `off` | The game's glow/bloom: `on`, `off` or `game` |
 | `first_person_object_culling` | `frustum` | `open` draws every object in a visible room, at a large CPU cost |
 | `terrain_culling` | `frustum` | `open` draws every terrain strip of a visible room |

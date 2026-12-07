@@ -2364,6 +2364,25 @@ namespace trlvr
         // copy wait and the live water switches are advanced.
         void performance_section(Config& c)
         {
+            static const int af_started = c.anisotropic_filtering;
+            {
+                static const int levels[5] = { 0, 2, 4, 8, 16 };
+                int pick = 0;
+                for (int i = 0; i < 5; ++i)
+                    if (levels[i] == c.anisotropic_filtering)
+                        pick = i;
+                if (ImGui::Combo("Texture filtering", &pick,
+                                 "Game's own\0" "2x\0" "4x\0" "8x\0" "16x\0"))
+                {
+                    c.anisotropic_filtering = levels[pick];
+                    wchar_t text[8]{};
+                    swprintf_s(text, L"%d", levels[pick]);
+                    config_save_setting(L"vr", L"anisotropic_filtering", text);
+                }
+                help("Anisotropic filtering: floors and walls seen at an angle "
+                     "stay sharp further away. Costs very little on a modern "
+                     "GPU. Takes effect after restarting the game.");
+            }
             static const bool dxvk_started = c.stereo_dxvk;
             static const bool async_started = c.xr_async_end;
             static const bool refl_started = c.water_reflection;
@@ -2392,7 +2411,8 @@ namespace trlvr
                    "for each eye, its waves staying on the water. Needs Water "
                    "Effects on in the game's Setup dialog. Takes effect after "
                    "restarting the game.");
-            if (c.stereo_dxvk != dxvk_started || c.xr_async_end != async_started ||
+            if (c.anisotropic_filtering != af_started ||
+                c.stereo_dxvk != dxvk_started || c.xr_async_end != async_started ||
                 c.water_reflection != refl_started ||
                 c.water_effects != fx_started)
                 ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f),
@@ -2744,6 +2764,11 @@ namespace trlvr
                        L"vr", L"picture_contrast",
                        "Spread about mid grey. Above 1 deepens a washed-out "
                        "picture.");
+                slider("Sharpening", &c.sharpening, 0.0f, 1.0f, "%.2f",
+                       L"vr", L"sharpening",
+                       "Contrast-adaptive sharpening (AMD CAS) on the headset "
+                       "image: soft areas are sharpened more than edges, so it "
+                       "adds little halo or shimmer. 0 = off.");
                 toggle("Use the game's brightness / contrast",
                        &c.picture_follow_game, L"vr", L"picture_follow_game",
                        "The game's own sliders only work fullscreen; this "

@@ -20444,6 +20444,24 @@ namespace trlvr
         };
         BoardHeading g_board;
 
+        // Third-person precision aim (camera mode 13) holds the view's
+        // heading (ported from the Anniversary port, 2026-12-07). Retail's
+        // aim camera turns with Lara, Lara turns to the headset ray, and
+        // that ray is built from the view -- so each turn moved the target
+        // and she kept spinning. The view keeps the heading it had when
+        // aiming began; the right stick turns it.
+        struct AimHeading
+        {
+            bool owned = false;         // this frame
+            bool valid = false;
+            float heading = 0.0f;
+            float stick = 0.0f;         // vr_input_first_person_turn last frame
+        };
+        AimHeading g_aim_heading;
+        // The main camera's built Euler heading, last frame.
+        float g_last_view_heading = 0.0f;
+        bool g_last_view_heading_valid = false;
+
         void board_write_game_heading(void* cam, float heading)
         {
             __try
@@ -20686,7 +20704,21 @@ namespace trlvr
                 }
 
                 const bool board_owned = main_camera && g_board.owned;
-                if (board_owned)
+                const bool aim_owned = main_camera && !board_owned && drive &&
+                    config().hmd_aim && mode == 13 && !flat_screen &&
+                    !theatre && std::isfinite(saved[2]) &&
+                    !camera_cinematic_playing();
+                if (main_camera && aim_owned != g_aim_heading.owned)
+                    log("aim: precision aim %s", aim_owned
+                        ? "holds the view's heading (right stick turns it)"
+                        : "ended; the view follows the game's camera");
+                if (main_camera)
+                {
+                    if (!aim_owned)
+                        g_aim_heading.valid = false;
+                    g_aim_heading.owned = aim_owned;
+                }
+                if (board_owned || aim_owned)
                 {
                     const float stick = vr_input_first_person_turn();
                     if (!g_board.sign_ready)
@@ -20708,6 +20740,25 @@ namespace trlvr
                         log("board: camera Euler heading turns the view with "
                             "sign %+.0f", g_board.sign);
                     }
+                    if (aim_owned)
+                    {
+                        if (!g_aim_heading.valid)
+                        {
+                            g_aim_heading.heading = g_last_view_heading_valid
+                                ? g_last_view_heading : saved[2];
+                            g_aim_heading.stick = stick;
+                            g_aim_heading.valid = true;
+                        }
+                        g_aim_heading.heading = wrap_heading(
+                            g_aim_heading.heading +
+                            g_board.sign * (stick - g_aim_heading.stick));
+                        g_aim_heading.stick = stick;
+                        rot[2] = g_aim_heading.heading;
+                    }
+                }
+                if (board_owned)
+                {
+                    const float stick = vr_input_first_person_turn();
                     // Entering the board, or a recentre: the board looks
                     // where the game's camera looks now (the headset's
                     // facing), so nothing jumps.
@@ -20738,6 +20789,11 @@ namespace trlvr
                 g_original(cam);
 
                 base_camera = load_matrix(cam, kOffWcTransform);
+                if (main_camera && std::isfinite(rot[2]))
+                {
+                    g_last_view_heading = rot[2];
+                    g_last_view_heading_valid = true;
+                }
 
                 rot[0] = saved[0];
                 rot[1] = saved[1];
@@ -21366,7 +21422,9 @@ namespace trlvr
 
     bool camera_board_owns_heading()
     {
-        return g_board.owned;
+        // Precision aim too: the right stick then feeds
+        // vr_input_first_person_turn instead of mouse moves.
+        return g_board.owned || g_aim_heading.owned;
     }
 
     void camera_view_prescale(float* x, float* y)

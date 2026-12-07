@@ -47,6 +47,7 @@ namespace trlvr
             { L"vr", L"picture_brightness", L"0" },
             { L"vr", L"picture_contrast", L"1" },
             { L"vr", L"picture_follow_game", L"1" },
+            { L"vr", L"sharpening", L"0" },
             { L"vr", L"movie_widen_4x3", L"1" },
             { L"vr", L"body_soft_sway_hz", L"3.5" },
             { L"vr", L"body_soft_damping", L"0.65" },
@@ -80,6 +81,7 @@ namespace trlvr
             { L"vr", L"physical_crouch", L"1" },
             { L"vr", L"auto_secure_catch", L"off" },
             { L"vr", L"msaa", L"4" },
+            { L"vr", L"anisotropic_filtering", L"16" },
             { L"vr", L"first_person_object_culling", L"frustum" },
             { L"vr", L"terrain_culling", L"frustum" },
             { L"vr", L"depth_of_field", L"off" },
@@ -397,6 +399,11 @@ namespace trlvr
             L"; (fsaa above): 0 (off), 2, 4 or 8. The game picks the most offered; 8 on\r\n"
             L"; a VR-sized image costs the GPU heavily. Takes effect at start-up.\r\n"
             L"msaa = 4\r\n"
+            L"; Anisotropic texture filtering forced on every texture (DXVK\r\n"
+            L"; only): floors and walls seen at an angle stay sharp further\r\n"
+            L"; away. 0 = the game's own filtering, or 2, 4, 8, 16. Takes\r\n"
+            L"; effect at start-up.\r\n"
+            L"anisotropic_filtering = 16\r\n"
             L"; First-person object culling: frustum culls objects against the wide\r\n"
             L"; headset view (much faster); open draws every object in a visible\r\n"
             L"; room, also behind you. F2 switches it in game.\r\n"
@@ -1322,6 +1329,12 @@ namespace trlvr
         }
         g_config.msaa = GetPrivateProfileIntW(L"vr", L"msaa", 4, path);
         {
+            const int af = GetPrivateProfileIntW(L"vr",
+                L"anisotropic_filtering", 16, path);
+            g_config.anisotropic_filtering = af >= 16 ? 16 : af >= 8 ? 8
+                : af >= 4 ? 4 : af >= 2 ? 2 : 0;
+        }
+        {
             wchar_t culling[32]{};
             GetPrivateProfileStringW(L"vr", L"first_person_object_culling",
                                      L"frustum", culling, 32, path);
@@ -1439,6 +1452,9 @@ namespace trlvr
             ? (value < 0.5f ? 0.5f : value > 2.0f ? 2.0f : value) : 1.0f;
         g_config.picture_follow_game =
             read_bool(L"vr", L"picture_follow_game", true, path);
+        value = read_float(L"vr", L"sharpening", L"0", path);
+        g_config.sharpening = std::isfinite(value)
+            ? (value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value) : 0.0f;
         g_config.movie_widen_4x3 =
             read_bool(L"vr", L"movie_widen_4x3", true, path);
         value = read_float(L"vr", L"body_soft_stretch", L"0.12", path);

@@ -161,6 +161,9 @@ namespace trlvr
         int auto_secure_catch = 0;
         // MSAA cap in samples (0 off, 2, 4, 8) when the game's FSAA is on.
         int msaa = 4;
+        // Anisotropic filtering DXVK forces on every texture (0 = the
+        // game's own, 2..16). Read at start-up, before DXVK loads.
+        int anisotropic_filtering = 16;
         // First-person world objects: true = drawn whenever their room is
         // visible (no object culling), false = culled against the wide
         // headset frustum (much cheaper on the CPU; the default since the
@@ -208,6 +211,8 @@ namespace trlvr
         // ramp, ignored by Windows in a window) are applied too.
         float picture_brightness = 0.0f;
         float picture_contrast = 1.0f;
+        // CAS sharpening of the headset image, 0 (off) .. 1.
+        float sharpening = 0.0f;
         bool picture_follow_game = true;
         // Upstream 1.1.0 widens the screen to 4:3 while a Bink movie plays
         // (cutscene movies, and the menus drawn over a movie backdrop).

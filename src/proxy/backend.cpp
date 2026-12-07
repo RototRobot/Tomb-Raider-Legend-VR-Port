@@ -84,6 +84,22 @@ namespace trlvr
         else
             choose(g_path);
 
+        // Anisotropic filtering (user 2026-12-05: the game looked blurry;
+        // it filters most textures without it). DXVK reads DXVK_CONFIG when
+        // its device starts, after dxvk.conf, so the setting wins over a
+        // dxvk.conf; anything already in the variable is kept.
+        if (!vanilla_mode() && config().anisotropic_filtering > 0)
+        {
+            char existing[1024]{};
+            GetEnvironmentVariableA("DXVK_CONFIG", existing, sizeof(existing));
+            char value[1200]{};
+            sprintf_s(value, "%s%sd3d9.samplerAnisotropy = %d", existing,
+                      existing[0] ? ";" : "", config().anisotropic_filtering);
+            SetEnvironmentVariableA("DXVK_CONFIG", value);
+            log("backend: anisotropic filtering x%d for DXVK",
+                config().anisotropic_filtering);
+        }
+
         // LOAD_WITH_ALTERED_SEARCH_PATH so a backend beside the game resolves
         // its own dependencies from there rather than from our directory.
         g_backend = LoadLibraryExW(g_path, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);

@@ -10,6 +10,7 @@
 #include "hud_capture.h"
 #include "ui_space.h"
 #include "menu_panel.h"
+#include "sharpen.h"
 #include "../proxy/overlay.h"
 
 #include "../common/config.h"
@@ -4993,6 +4994,7 @@ namespace trlvr
     void vr_submit_release_targets()
     {
         imgui_release();
+        sharpen_release();
         if (g_resolve)
         {
             g_resolve->Release();
@@ -5402,6 +5404,9 @@ namespace trlvr
             draw_picture_adjust(back_buffer);
 
             IDirect3DSurface9* submitted = resolved_back_buffer(back_buffer);
+            // Sharpening (CAS) on the finished image, each eye in its half.
+            if (submitted && config().sharpening > 0.0f)
+                sharpen_apply(g_device, submitted, 2, config().sharpening);
             if (!submitted || !submit_side_by_side(submitted))
             {
                 if (!g_no_frame && g_failures++ == 0)

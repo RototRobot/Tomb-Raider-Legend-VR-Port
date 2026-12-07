@@ -1,5 +1,5 @@
 ================================================================
-  Tomb Raider: Legend  --  VR mod                    VERSION 1.2.0
+  Tomb Raider: Legend  --  VR mod                    VERSION 1.2.1
 ================================================================
 
 Please report anything that goes wrong (see REPORTING PROBLEMS at the end)
@@ -15,6 +15,17 @@ WHAT YOU NEED
 
 The original game files are not modified. The mod adds files beside trl.exe,
 and its launcher writes a separate patched copy named trl_vr.exe.
+
+
+NEW IN 1.2.1
+------------
+  * Sharper picture: 16x anisotropic texture filtering is now on by
+    default (anisotropic_filtering), so floors and walls seen at an angle
+    stay sharp further away.
+  * Optional sharpening (AMD CAS): settings panel > System > Picture >
+    Sharpening, or sharpening = 0..1 in trlvr.ini. Off by default.
+  * Third-person precision aim no longer spins Lara when you look away
+    from where she faces.
 
 
 NEW IN 1.2.0
@@ -306,6 +317,7 @@ Aim for a steady frame rate rather than the highest resolution:
     frame rate that keeps jumping.
   * trlvr.ini, [vr]:
       msaa = 4                       anti-aliasing strength: 0 (off), 2, 4, 8
+      anisotropic_filtering = 16     texture filtering: 0 (game), 2, 4, 8, 16
       fsaa = off                     anti-aliasing off altogether
       first_person_object_culling = frustum   (open = draw everything)
       terrain_culling = frustum                (open = draw every terrain strip)
@@ -360,6 +372,7 @@ are added on start-up; values you chose are never replaced.
         wall_touch              third person: her hand along walls
         body_rear, body_push    third person / god mode body physics
         picture_brightness, picture_contrast    the headset image
+        sharpening              CAS sharpening, 0 (off) .. 1
         depth_of_field, fullscreen_effects, fsaa     off / on / game
   [controls]
         control_scheme          interaction / controller / alternate
