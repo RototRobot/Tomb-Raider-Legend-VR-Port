@@ -42,6 +42,9 @@ namespace trlvr
     // A pouch item (0 grenade, 1 medipack) was drawn as the game's own
     // model this frame, so its outline is not needed.
     bool camera_pouch_model_shown(int item);
+    // Which throwable this level gives Lara, from the game's own inventory
+    // instance (g_flare levels): 2 = flare, else 0 = grenade.
+    int camera_throwable_item();
     // Show the game's own flat gear cross (HUD fade group 5) for a moment;
     // called every frame keeps it up. For the radial gear menu.
     void camera_show_retail_gear_cross();
@@ -160,6 +163,8 @@ namespace trlvr
                                 int max_segments);
     // god_zone_debug wireframes: the grab zones (torso, head, arms, the
     // hands' points) as head-space segments and a colour each.
+    int camera_interact_debug_lines(float (*seg)[6], unsigned* colours,
+                                    int max_segments);
     int camera_zone_debug_lines(float (*seg)[6], unsigned* colours,
                                 int max_segments);
     // A cutscene is playing (retail cinematic or resident cinematic).
@@ -179,6 +184,8 @@ namespace trlvr
     // True for 150 ms after a grab that secures a precarious one-hand catch;
     // vr_input sends the retail Action key (E) for it.
     bool camera_first_person_secure_grip_pulse();
+    bool camera_first_person_button_pulse();
+    bool camera_lever_grip_claims(bool left);
     // True while that controller is the free hand holding (or positioned to
     // hold) the fore-end of Lara's drawn long gun; its grip button then
     // belongs to the two-handed hold.
@@ -186,6 +193,10 @@ namespace trlvr
     // Motorbike: a grip near or on a handlebar belongs to the bar, not the
     // holsters or belt.
     bool camera_bike_grip_claims(bool left);
+    bool camera_forklift_keys(unsigned* mask);
+    bool camera_turret_keys(unsigned* mask);
+    bool camera_on_turret();
+    bool camera_sword_swing_pulse();
     // A handlebar's grab point in the head frame (game units); state 0 out
     // of reach, 1 in reach, 2 held.
     bool camera_bike_bar_zone(int hand, float head[3], int* state);
@@ -199,6 +210,12 @@ namespace trlvr
     bool camera_first_person_lara_height(float* metres);
     // A free-standing vertical pole or chain (VertPoleAttached /
     // VertPoleAirAttach): Lara can turn around it, unlike a wall vine.
+    // Physical ladder climbing (first person, [controls] ladder_climb =
+    // physics): the climb key that catches Lara up with the view (+1 up,
+    // -1 down, 0 none). False when the ladder system is not driving.
+    bool camera_first_person_ledge_drive(int* lateral, bool* up);
+    bool camera_first_person_ledge_fast();
+    bool camera_first_person_ladder_drive(int* direction);
     bool camera_first_person_free_pole();
     // The costliest DRAW_DrawInstance instances since the last call (perf
     // line); resets.

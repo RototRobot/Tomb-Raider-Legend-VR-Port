@@ -90,9 +90,12 @@ namespace trlvr
     bool vr_input_finger_bones(bool left, float out[31][3]);
     // The move stick is walking Lara this frame (any of W/A/S/D).
     bool vr_input_stick_moving();
+    // Ledge shimmy keys this frame came from hand pulls (not the stick).
+    bool vr_input_ledge_hand_keys();
     // The physical trigger of one controller, as last sampled in gameplay.
     bool vr_input_trigger_held(bool left);
-    // Pouch item 0 = grenade/flare (belt), 1 = medipack (chest): its body
+    // Pouch item 0 = grenade (belt), 1 = medipack (chest), 2 = flare (the
+    // grenade's pouch, in levels that give flares instead): its body
     // position (metres: right, up, forward) and the hand holding it (-1).
     bool vr_input_pouch_item(int item, float body[3], int* held_hand);
 

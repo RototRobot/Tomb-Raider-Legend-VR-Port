@@ -59,6 +59,9 @@ rem its bindings sit beside the game -- SteamVR resolves the bindings files
 rem relative to the manifest. OpenXR's bindings are built into d3d9.dll.
 if exist "!ROOT!input\actions.json" copy /y "!ROOT!input\actions.json" "!GAME!\trlvr_actions.json" >nul
 for %%F in ("!ROOT!input\bindings_*.json") do copy /y "%%~F" "!GAME!\%%~nxF" >nul
+rem Pouch item models (grenade, medipack, flare) drawn in first person.
+if not exist "!GAME!\trlvr_models" mkdir "!GAME!\trlvr_models"
+for %%F in ("!ROOT!extras\models\*.travrmesh") do copy /y "%%~F" "!GAME!\trlvr_models\%%~nxF" >nul
 
 rem The XInput proxy stopped shipping when the controllers moved to keyboard
 rem and mouse. Earlier installs left one here -- remove it, but only if it is

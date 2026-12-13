@@ -35,6 +35,8 @@ namespace trlvr
         GameProjection g_game_proj{};
         Mat4 g_game_proj_inv = Mat4::identity();
         bool g_game_proj_known = false;
+        // The first-person hands' far (vr_scene_depth_range).
+        float g_hand_far = 0.0f;
 
         unsigned g_rt_w = 0, g_rt_h = 0;
         unsigned g_scene_w = 0, g_scene_h = 0;   // the back buffer's size
@@ -1645,6 +1647,7 @@ namespace trlvr
                             gp.near_z, gp.far_z);
                     }
                 }
+                g_hand_far = gp.far_z;
                 registers_from_matrix(
                     paused_head * vr_eye_matrix(eye, hand_projection), out);
                 return true;
@@ -2590,7 +2593,15 @@ namespace trlvr
     bool vr_project_head_point(Eye eye, float x, float y, float z,
                                float* u, float* v)
     {
-        if (!u || !v || eye == EyeCenter || !g_ready ||
+        float depth = 0.0f;
+        return vr_project_head_point_depth(eye, x, y, z, u, v, &depth) &&
+               depth >= 0.08f;
+    }
+
+    bool vr_project_head_point_depth(Eye eye, float x, float y, float z,
+                                     float* u, float* v, float* depth_out)
+    {
+        if (!u || !v || !depth_out || eye == EyeCenter || !g_ready ||
             !g_pose_valid)
             return false;
         // Controller-to-head translations use world_scale * move_scale.
@@ -2611,8 +2622,9 @@ namespace trlvr
             for (int row = 0; row < 3; ++row)
                 point[axis] += eye_to_head.m[row][axis] * delta[row];
         const float depth = -point[2];
-        if (depth < 0.08f)
+        if (depth < 0.005f)
             return false;
+        *depth_out = depth;
         const EyeInfo& projection = vr_eye(eye);
         const float dx = projection.tan_right - projection.tan_left;
         const float dy = projection.tan_bottom - projection.tan_top;
@@ -4411,6 +4423,37 @@ namespace trlvr
                       * camera_stereo_scale() / zoom;
         return (g_sky_no_eye_offset ? Mat4::identity()
                                     : eye_from_head(in, s)) * proj;
+    }
+
+    bool vr_scene_depth_range(float* near_z, float* far_z, float* scale)
+    {
+        if (!near_z || !far_z || !scale || !g_game_proj_known ||
+            !g_game_proj.valid)
+            return false;
+        // As vr_eye_projection: first person always draws with near 4.
+        *near_z = camera_first_person_active() ? 4.0f : g_game_proj.near_z;
+        *far_z = g_game_proj.far_z;
+        // First person: the hands' own far (the recovered first-person
+        // projection is unusual -- its near came back as -1132 -- so the
+        // scene's cached far need not be the hands').
+        if (camera_first_person_active() && std::isfinite(g_hand_far) &&
+            g_hand_far != 0.0f)
+            *far_z = g_hand_far;
+        *scale = tune_world_scale() * tune_move_scale();
+        static float reported_far = 0.0f;
+        static unsigned far_reports = 0;
+        // (The far plane jitters every frame: log the first few only.)
+        if (*far_z != reported_far && far_reports < 4)
+        {
+            ++far_reports;
+            reported_far = *far_z;
+            log("pouch: depth range near %.1f far %.1f (scene far %.1f, "
+                "hands far %.1f), %.1f units per metre", *near_z, *far_z,
+                g_game_proj.far_z, g_hand_far, *scale);
+        }
+        return *near_z > 0.0f && std::isfinite(*far_z) &&
+               std::isfinite(*scale) && *scale > 0.0f &&
+               fabsf(*far_z - *near_z) > 1e-3f;
     }
 }
 

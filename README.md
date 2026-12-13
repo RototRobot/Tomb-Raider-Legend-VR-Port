@@ -17,10 +17,10 @@ available.
 > about that.
 
 > [!NOTE]
-> **Version 1.2.1.** It is playable from start to finish in third person and
+> **Version 1.2.3.** It is playable from start to finish in third person and
 > most of the way in first person. Bug reports with logs are very welcome; see
 > [Troubleshooting](#troubleshooting). What changed is in
-> [`release/RELEASE_NOTES_1.2.1.md`](release/RELEASE_NOTES_1.2.1.md).
+> [`release/RELEASE_NOTES_1.2.3.md`](release/RELEASE_NOTES_1.2.3.md).
 
 > [!IMPORTANT]
 > **Windows may block this mod from running.**
@@ -140,18 +140,35 @@ place under both. The main menu shows the version and the runtime in use.
   them away. Grip over a shoulder for the long gun.
 - **Belt and pouches**: grab the grapple and fling it, lift the binoculars to
   your face, take a grenade or flare from the belt, and bring a medipack to
-  your mouth. The pouches show the game's own medipack and grenade models
-  while you carry any. The light's glow and the grapple's rope follow the gear
+  your mouth. The pouches show medipack, grenade and flare models while you
+  carry any. The light's glow and the grapple's rope follow the gear
   in your hands.
 - **Two-handed long guns**: the off hand on the foregrip steadies the aim.
 - **Accurate shooting**: shots go where the gun points (no random spread in
   first person), with a VR crosshair at the impact point, recoil and haptics.
   Lock-on targeting follows your head and is widened for VR.
-- **Hand-over-hand traversal**: grip ledges, vines, chains and swing bars and
-  pull yourself along them; alternate hands quickly to shimmy fast; pull down
-  with both hands to climb onto a ledge. On a vine each grip climbs one way
-  only (up or down, set by your first pull); let go and grip again to change. A one-hand catch is secured by
-  grabbing the hold (or automatically, with `auto_secure_catch = bars` or `all`).
+- **Physical climbing** on ladders, ledges and vines: your view hangs from the
+  hand that is gripping, so pulling on a rung or the ledge moves you, and Lara
+  climbs or shimmies to catch up. On a ledge she moves the way your hands
+  pull, and switches to the fast shimmy if she falls well behind; pull down
+  firmly with both hands to climb onto it. (`ladder_climb` / `ledge_climb =
+  stroke` in `[controls]` bring back the older hand-stroke controls.)
+- **Hand-over-hand traversal** on chains and swing bars: grip and pull
+  yourself along them; alternate hands quickly to move fast. A one-hand catch
+  is secured by grabbing the hold (or automatically, with
+  `auto_secure_catch = bars` or `all`).
+- **Levers and buttons**: grab a lever's handle and pull it through (it locks
+  at the end and fires half a second later, without the game's own pull
+  animation); push buttons with your fingers, or just touch one-piece
+  switches.
+- **Mounted guns**: grab the handles and aim by moving your hands and
+  leaning; the trigger fires. Let go of the handles to get off. Without the
+  handles, the sticks aim as usual.
+- **Forklift**: each hand works its own stick, like a tank: both forward to
+  drive, both back to reverse, one forward and one back to turn.
+- **Excalibur**: in the final fight the sword aims where you look, with
+  auto-aim, and a real swing attacks.
+- **Free fall**: her body no longer twists when falling belly-down.
 - **Jumps go where you look** off chains and poles; on vines the stick works
   relative to your view.
 - **Physical crouch**: crouch for real to crouch.
@@ -350,6 +367,20 @@ chest, the light on a left-hand grip at the left chest, and climbing with your
 hands. The action trigger aims with a gun out and acts otherwise. X, the long
 press on Y and the long press on the right stick give way to gestures.
 
+### Playing with a gamepad
+
+The game reads an Xbox-style (XInput) gamepad itself, and the mod adds its
+VR features to it:
+
+| Control | Action |
+|---|---|
+| Left stick click | Switch view (classic, shoulder, board, first person) |
+| Left stick held 1 s | Open or close the settings panel; while it is open the pad moves around it (A select, B back, Start closes) |
+| Right stick | Also turns the first-person and board views |
+
+The game's rumble goes to whichever you used last, the gamepad or the VR
+controllers.
+
 ### Developer keys
 
 Mostly for diagnosing problems. Each writes what it did to `trlvr.log`.
@@ -433,7 +464,8 @@ first and third person at any time in gameplay.
 | `camera_collision` | `1` | Third-person view stops short of walls |
 | `wall_touch` | `1` | Third person: Lara runs her hand along walls she walks beside |
 | `gear_menu` | `radial` | Immersive third person: `radial` = click the left stick and push towards an item; `cross` = the 3D gear cross |
-| `first_person_arm_stretch` | `1` | Full-body first person: how much Lara's arms may lengthen to reach your controllers (1 = off, up to 2) |
+| `first_person_arm_stretch` | `1.5` | Full-body first person: how much Lara's arms may lengthen to reach your controllers (1 = off, up to 2) |
+| `ladder_climb` / `ledge_climb` (`[controls]`) | `physics` | First-person ladders, vines and ledges: `physics` (your view hangs from your gripping hand) or `stroke` (the older hand-stroke controls) |
 | `god_stretch_range` | `0` | Board view: metres your god hands reach out past your real arm (0 = off) |
 | `ui_scale` | `0.6` | Size of menus, loading screens and movies |
 | `hud_scale` | `0.6` | Size of the gameplay HUD |

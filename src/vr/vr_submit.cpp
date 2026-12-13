@@ -21,6 +21,8 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <cwchar>
+#include <cstdio>
+#include <vector>
 
 #include "xr_runtime.h"
 #include "vr_backend.h"
@@ -185,6 +187,114 @@ namespace trlvr
             float x, y, z, rhw;
             DWORD colour;
         };
+
+        // Screenshots of the left eye (user 2026-12-13: the Steam overlay's
+        // capture does not reach the separate exe). F11, or every N seconds
+        // with [developer] screenshot_every=N in trlvr.ini (read live), to
+        // trlvr_screenshots\ next to the game, half size, as .bmp.
+        void screenshot_maybe(IDirect3DSurface9* eye)
+        {
+            static DWORD next_read = 0, last_shot = 0;
+            static int every = 0;
+            static bool key_was = false;
+            static int shots = 0;
+            const DWORD now = GetTickCount();
+            if (!next_read || now >= next_read)
+            {
+                next_read = now + 1000;
+                wchar_t path[MAX_PATH]{};
+                swprintf_s(path, L"%strlvr.ini", exe_dir());
+                every = GetPrivateProfileIntW(L"developer", L"screenshot_every",
+                                              0, path);
+            }
+            // Developer only (user 2026-12-13: turned off after the mounted
+            // gun): F11 needs [developer] screenshot_key=1.
+            static int key_on = 0;
+            if (next_read == now + 1000)
+            {
+                wchar_t path[MAX_PATH]{};
+                swprintf_s(path, L"%strlvr.ini", exe_dir());
+                key_on = GetPrivateProfileIntW(L"developer", L"screenshot_key",
+                                               0, path);
+            }
+            const bool key = key_on &&
+                             (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
+            const bool pressed = key && !key_was;
+            key_was = key;
+            const bool timed = every > 0 &&
+                               now - last_shot >= (DWORD)every * 1000u;
+            if ((!pressed && !timed) || !eye || !g_device || shots >= 500)
+                return;
+            last_shot = now;
+            D3DSURFACE_DESC desc{};
+            if (FAILED(eye->GetDesc(&desc)))
+                return;
+            const UINT w = desc.Width / 2, h = desc.Height / 2;
+            IDirect3DSurface9* rt = nullptr;
+            IDirect3DSurface9* cpu = nullptr;
+            if (FAILED(g_device->CreateRenderTarget(w, h, D3DFMT_X8R8G8B8,
+                    D3DMULTISAMPLE_NONE, 0, FALSE, &rt, nullptr)) ||
+                FAILED(g_device->CreateOffscreenPlainSurface(w, h,
+                    D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &cpu, nullptr)))
+            {
+                if (rt) rt->Release();
+                if (cpu) cpu->Release();
+                log("screenshot: could not make the capture surfaces");
+                return;
+            }
+            D3DLOCKED_RECT lr{};
+            if (SUCCEEDED(g_device->StretchRect(eye, nullptr, rt, nullptr,
+                                                D3DTEXF_LINEAR)) &&
+                SUCCEEDED(g_device->GetRenderTargetData(rt, cpu)) &&
+                SUCCEEDED(cpu->LockRect(&lr, nullptr, D3DLOCK_READONLY)))
+            {
+                wchar_t dir[MAX_PATH]{}, file[MAX_PATH]{};
+                swprintf_s(dir, L"%strlvr_screenshots", exe_dir());
+                CreateDirectoryW(dir, nullptr);
+                SYSTEMTIME t{};
+                GetLocalTime(&t);
+                swprintf_s(file, L"%s\\shot_%04d%02d%02d_%02d%02d%02d_%03d.bmp",
+                           dir, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
+                           t.wSecond, t.wMilliseconds);
+                FILE* f = _wfopen(file, L"wb");
+                if (f)
+                {
+                    const DWORD row = w * 3, pad = (4 - row % 4) % 4;
+                    const DWORD image = (row + pad) * h;
+                    BITMAPFILEHEADER fh{};
+                    BITMAPINFOHEADER ih{};
+                    fh.bfType = 0x4D42;
+                    fh.bfOffBits = sizeof(fh) + sizeof(ih);
+                    fh.bfSize = fh.bfOffBits + image;
+                    ih.biSize = sizeof(ih);
+                    ih.biWidth = (LONG)w;
+                    ih.biHeight = (LONG)h;     // bottom-up
+                    ih.biPlanes = 1;
+                    ih.biBitCount = 24;
+                    ih.biSizeImage = image;
+                    fwrite(&fh, sizeof(fh), 1, f);
+                    fwrite(&ih, sizeof(ih), 1, f);
+                    std::vector<unsigned char> line(row + pad, 0);
+                    for (int y = (int)h - 1; y >= 0; --y)
+                    {
+                        const unsigned char* src =
+                            static_cast<const unsigned char*>(lr.pBits) +
+                            y * lr.Pitch;
+                        for (UINT x = 0; x < w; ++x)
+                            memcpy(&line[x * 3], src + x * 4, 3);
+                        fwrite(line.data(), 1, line.size(), f);
+                    }
+                    fclose(f);
+                    ++shots;
+                    log("screenshot: saved %ls (%ux%u)", file, w, h);
+                }
+                cpu->UnlockRect();
+            }
+            else
+                log("screenshot: capture failed");
+            rt->Release();
+            cpu->Release();
+        }
 
         // Clip a segment (eye texture u, v) to its own eye's half of the
         // side-by-side target, u in 0..1. Overlay lines accept points a
@@ -2692,7 +2802,7 @@ namespace trlvr
         // body_rear_debug: the rear soft body's regions as wireframes.
         void draw_rear_debug(IDirect3DSurface9* back)
         {
-            constexpr int kMax = 1280;      // the rear's ~483 and the grab zones'
+            constexpr int kMax = 1900;      // rear ~483, grab zones 640, interact 600
             static float seg[kMax][6];
             static unsigned colours[kMax];
             int count = 0;
@@ -2702,6 +2812,9 @@ namespace trlvr
                 // god_zone_debug: the grab zones, drawn the same way.
                 count += camera_zone_debug_lines(seg + count, colours + count,
                                                  kMax - count);
+                // interact_debug: levers / buttons and the grab zone.
+                count += camera_interact_debug_lines(seg + count,
+                    colours + count, kMax - count);
             }
             if (count <= 0)
                 return;
@@ -4343,6 +4456,430 @@ namespace trlvr
             }
         }
 
+        // Pouch item models (user 2026-12-10): textured meshes the player
+        // made, converted by tools\pouch_model_convert.py into
+        // trlvr_models\grenade.travrmesh, medipack.travrmesh and
+        // flare.travrmesh beside the game (ported from the Anniversary
+        // port 2026-12-12; the flare pouch is Legend's own). Drawn over
+        // the scene like the wire outlines they replace (the outlines stay
+        // as the fallback when a file is missing). The game's
+        // own pickups are not used: in Legend they carried the world item's
+        // properties (infinite medipacks).
+        struct PouchMesh
+        {
+            bool tried = false;
+            bool ok = false;
+            unsigned vertex_count = 0;
+            std::vector<float> vertices;           // x y z nx ny nz u v
+            std::vector<WORD> indices;
+            std::vector<unsigned char> pixels;     // B G R A
+            UINT texture_size = 0;
+            IDirect3DTexture9* texture = nullptr;
+        };
+        PouchMesh g_pouch_mesh[3];
+        IDirect3DSurface9* g_pouch_depth = nullptr;
+        UINT g_pouch_depth_w = 0, g_pouch_depth_h = 0;
+
+        struct PouchVertex
+        {
+            float x, y, z, rhw;
+            DWORD colour;
+            float u, v;
+        };
+
+        void pouch_meshes_release()
+        {
+            for (PouchMesh& mesh : g_pouch_mesh)
+                if (mesh.texture)
+                {
+                    mesh.texture->Release();
+                    mesh.texture = nullptr;
+                }
+            if (g_pouch_depth)
+            {
+                g_pouch_depth->Release();
+                g_pouch_depth = nullptr;
+            }
+            g_pouch_depth_w = g_pouch_depth_h = 0;
+        }
+
+        bool pouch_mesh_ready(int item)
+        {
+            PouchMesh& mesh = g_pouch_mesh[item];
+            if (!mesh.tried)
+            {
+                mesh.tried = true;
+                static const wchar_t* const kNames[3] = {
+                    L"grenade.travrmesh", L"medipack.travrmesh",
+                    L"flare.travrmesh" };
+                wchar_t path[MAX_PATH];
+                swprintf(path, MAX_PATH, L"%ls\\trlvr_models\\%ls", exe_dir(),
+                         kNames[item]);
+                FILE* f = _wfopen(path, L"rb");
+                if (!f)
+                {
+                    log("pouch: no model %ls -- the wire outline is drawn",
+                        kNames[item]);
+                    return false;
+                }
+                char magic[4]{};
+                unsigned head[3]{};
+                bool good = fread(magic, 1, 4, f) == 4 &&
+                    memcmp(magic, "TVM1", 4) == 0 &&
+                    fread(head, 4, 3, f) == 3 && head[0] && head[0] < 65536 &&
+                    head[1] && head[1] % 3 == 0 && head[1] < 600000 &&
+                    head[2] >= 4 && head[2] <= 4096 &&
+                    (head[2] & (head[2] - 1)) == 0;
+                if (good)
+                {
+                    mesh.vertex_count = head[0];
+                    mesh.vertices.resize(size_t(head[0]) * 8);
+                    mesh.indices.resize(head[1]);
+                    mesh.pixels.resize(size_t(head[2]) * head[2] * 4);
+                    mesh.texture_size = head[2];
+                    good = fread(mesh.vertices.data(), 32, head[0], f) ==
+                               head[0] &&
+                           fread(mesh.indices.data(), 2, head[1], f) ==
+                               head[1] &&
+                           fread(mesh.pixels.data(), 1, mesh.pixels.size(),
+                                 f) == mesh.pixels.size();
+                    for (WORD i : mesh.indices)
+                        if (i >= head[0])
+                            good = false;
+                }
+                fclose(f);
+                if (!good)
+                {
+                    log("pouch: model %ls is not a valid .travrmesh -- the "
+                        "wire outline is drawn", kNames[item]);
+                    mesh.vertices.clear();
+                    mesh.indices.clear();
+                    mesh.pixels.clear();
+                    return false;
+                }
+                mesh.ok = true;
+                log("pouch: model %ls loaded (%u vertices, %u triangles, "
+                    "texture %u)", kNames[item], head[0], head[1] / 3,
+                    head[2]);
+            }
+            if (!mesh.ok || !g_device)
+                return false;
+            if (!mesh.texture)
+            {
+                const UINT n = mesh.texture_size;
+                if (FAILED(g_device->CreateTexture(n, n, 0,
+                        D3DUSAGE_AUTOGENMIPMAP, D3DFMT_A8R8G8B8,
+                        D3DPOOL_MANAGED, &mesh.texture, nullptr)) ||
+                    !mesh.texture)
+                {
+                    mesh.texture = nullptr;
+                    mesh.ok = false;
+                    log("pouch: could not create a model texture -- the wire "
+                        "outline is drawn");
+                    return false;
+                }
+                D3DLOCKED_RECT locked{};
+                if (SUCCEEDED(mesh.texture->LockRect(0, &locked, nullptr, 0)))
+                {
+                    for (UINT row = 0; row < n; ++row)
+                        memcpy(static_cast<unsigned char*>(locked.pBits) +
+                                   size_t(row) * locked.Pitch,
+                               mesh.pixels.data() + size_t(row) * n * 4,
+                               size_t(n) * 4);
+                    mesh.texture->UnlockRect(0);
+                }
+                mesh.texture->GenerateMipSubLevels();
+            }
+            return true;
+        }
+
+        // One model at centre (head frame, game units); axes[k] is the head
+        // vector of the model's k axis (X right, Y down, Z forward, unit
+        // length). Both eyes, depth tested against itself only.
+        void draw_pouch_model(IDirect3DSurface9* back,
+                              const D3DSURFACE_DESC& desc, int item,
+                              const float centre[3], const float axes[3][3],
+                              float metre)
+        {
+            PouchMesh& mesh = g_pouch_mesh[item];
+            if (!mesh.texture)
+                return;
+            // The scene's own depth buffer, when it still matches the
+            // side-by-side frame: then Lara's hands and the world hide the
+            // model where they are nearer (user 2026-12-10). Otherwise our
+            // own depth, cleared: the model is drawn over the scene.
+            IDirect3DSurface9* scene_depth = nullptr;
+            float scene_near = 0.0f, scene_far = 0.0f, scene_scale = 0.0f;
+            {
+                IDirect3DSurface9* ds = nullptr;
+                D3DSURFACE_DESC dd{};
+                const bool range = vr_scene_depth_range(&scene_near,
+                    &scene_far, &scene_scale);
+                if (SUCCEEDED(g_device->GetDepthStencilSurface(&ds)) && ds &&
+                    SUCCEEDED(ds->GetDesc(&dd)))
+                {
+                    const bool fits = range && dd.Width == desc.Width &&
+                        dd.Height == desc.Height &&
+                        dd.MultiSampleType == desc.MultiSampleType &&
+                        dd.MultiSampleQuality == desc.MultiSampleQuality;
+                    static int reported = -1;
+                    if (reported != int(fits))
+                    {
+                        reported = int(fits);
+                        log("pouch: scene depth %ux%u (ms %u) vs frame %ux%u "
+                            "(ms %u), range %s -- models %s", dd.Width,
+                            dd.Height, unsigned(dd.MultiSampleType),
+                            desc.Width, desc.Height,
+                            unsigned(desc.MultiSampleType),
+                            range ? "known" : "unknown", fits
+                            ? "depth-tested against the scene (hands can be "
+                              "in front)"
+                            : "drawn over the scene");
+                    }
+                    if (fits)
+                        scene_depth = ds;
+                    else
+                        ds->Release();
+                }
+                else if (ds)
+                    ds->Release();
+            }
+            if (!scene_depth && (!g_pouch_depth ||
+                g_pouch_depth_w != desc.Width ||
+                g_pouch_depth_h != desc.Height))
+            {
+                if (g_pouch_depth)
+                    g_pouch_depth->Release();
+                g_pouch_depth = nullptr;
+                if (FAILED(g_device->CreateDepthStencilSurface(desc.Width,
+                        desc.Height, D3DFMT_D24S8, desc.MultiSampleType,
+                        desc.MultiSampleQuality, TRUE, &g_pouch_depth,
+                        nullptr)) || !g_pouch_depth)
+                {
+                    g_pouch_depth = nullptr;
+                    return;
+                }
+                g_pouch_depth_w = desc.Width;
+                g_pouch_depth_h = desc.Height;
+            }
+            const unsigned nv = mesh.vertex_count;
+            static std::vector<PouchVertex> out;
+            static std::vector<unsigned char> valid;
+            static std::vector<WORD> tris_eye[2];
+            out.resize(size_t(nv) * 2);
+            valid.resize(size_t(nv) * 2);
+            const float eye_width = desc.Width * 0.5f;
+            // Light from above and slightly toward the viewer (head frame,
+            // Y down).
+            const float light[3] = { 0.30f, -0.80f, -0.52f };
+            const float kNear = 0.005f;
+            for (int eye_index = 0; eye_index < 2; ++eye_index)
+            {
+                const Eye eye = eye_index ? EyeRight : EyeLeft;
+                std::vector<WORD>& tris = tris_eye[eye_index];
+                tris.clear();
+                for (unsigned i = 0; i < nv; ++i)
+                {
+                    const float* v = &mesh.vertices[size_t(i) * 8];
+                    float p[3], n[3];
+                    for (int c = 0; c < 3; ++c)
+                    {
+                        p[c] = centre[c] + (v[0] * axes[0][c] +
+                               v[1] * axes[1][c] + v[2] * axes[2][c]) * metre;
+                        n[c] = v[3] * axes[0][c] + v[4] * axes[1][c] +
+                               v[5] * axes[2][c];
+                    }
+                    float u = 0.0f, w = 0.0f, depth = 0.0f;
+                    PouchVertex& o = out[size_t(eye_index) * nv + i];
+                    const bool ok = vr_project_head_point_depth(eye, p[0], p[1],
+                        p[2], &u, &w, &depth) && u > -1.0f && u < 2.0f &&
+                        w > -1.0f && w < 2.0f;
+                    valid[size_t(eye_index) * nv + i] = ok;
+                    if (!ok)
+                        continue;
+                    float lit = n[0] * light[0] + n[1] * light[1] +
+                                n[2] * light[2];
+                    lit = 0.55f + 0.5f * (lit > 0.0f ? lit : 0.0f);
+                    const int g = lit >= 1.0f ? 255 : int(lit * 255.0f);
+                    o.x = eye_width * (eye_index + u);
+                    o.y = desc.Height * w;
+                    if (scene_depth)
+                    {
+                        // D3D projection depth: q (1 - near / z), q =
+                        // far / (far - near), z in game units.
+                        const float zg = depth * scene_scale;
+                        const float q = scene_far / (scene_far - scene_near);
+                        float zb = q * (1.0f - scene_near / zg);
+                        o.z = zb < 0.0f ? 0.0f : zb;
+                    }
+                    else
+                        o.z = 1.0f - kNear / depth;
+                    o.rhw = 1.0f / depth;
+                    o.colour = 0xFF000000u | (g << 16) | (g << 8) | g;
+                    o.u = v[6];
+                    o.v = v[7];
+                }
+                const WORD base = WORD(eye_index * nv);
+                for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3)
+                {
+                    const WORD a = mesh.indices[t], b = mesh.indices[t + 1],
+                               c = mesh.indices[t + 2];
+                    if (valid[base + a] && valid[base + b] && valid[base + c])
+                    {
+                        tris.push_back(WORD(base + a));
+                        tris.push_back(WORD(base + b));
+                        tris.push_back(WORD(base + c));
+                    }
+                }
+            }
+            if ((tris_eye[0].empty() && tris_eye[1].empty()) ||
+                nv * 2 > 65535)
+            {
+                if (scene_depth)
+                    scene_depth->Release();
+                return;
+            }
+
+            IDirect3DStateBlock9* state = nullptr;
+            if (FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &state)) ||
+                !state)
+            {
+                if (scene_depth)
+                    scene_depth->Release();
+                return;
+            }
+            state->Capture();
+            IDirect3DSurface9* old_target = nullptr;
+            IDirect3DSurface9* old_depth = nullptr;
+            D3DVIEWPORT9 old_viewport{};
+            g_device->GetRenderTarget(0, &old_target);
+            g_device->GetDepthStencilSurface(&old_depth);
+            g_device->GetViewport(&old_viewport);
+            if (SUCCEEDED(g_device->SetRenderTarget(0, back)))
+            {
+                const D3DVIEWPORT9 viewport = { 0, 0, desc.Width,
+                                                desc.Height, 0.0f, 1.0f };
+                g_device->SetViewport(&viewport);
+                if (scene_depth)
+                    g_device->SetDepthStencilSurface(scene_depth);
+                else
+                {
+                    g_device->SetDepthStencilSurface(g_pouch_depth);
+                    g_device->Clear(0, nullptr, D3DCLEAR_ZBUFFER, 0, 1.0f,
+                                    0);
+                }
+                g_device->SetVertexShader(nullptr);
+                g_device->SetPixelShader(nullptr);
+                g_device->SetTexture(0, mesh.texture);
+                g_device->SetTexture(1, nullptr);
+                g_device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE |
+                                 D3DFVF_TEX1);
+                g_device->SetRenderState(D3DRS_ZENABLE, TRUE);
+                g_device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+                g_device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+                g_device->SetRenderState(D3DRS_STENCILENABLE, FALSE);
+                g_device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+                g_device->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+                g_device->SetRenderState(D3DRS_LIGHTING, FALSE);
+                g_device->SetRenderState(D3DRS_FOGENABLE, FALSE);
+                // Each eye scissored to its half: a vertex past an eye's
+                // edge would otherwise draw into the other eye (user
+                // 2026-12-10: a second copy in the other eye up close).
+                g_device->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
+                g_device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+                g_device->SetRenderState(D3DRS_COLORWRITEENABLE, 0x0F);
+                g_device->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
+                g_device->SetSamplerState(0, D3DSAMP_MINFILTER,
+                                          D3DTEXF_LINEAR);
+                g_device->SetSamplerState(0, D3DSAMP_MAGFILTER,
+                                          D3DTEXF_LINEAR);
+                g_device->SetSamplerState(0, D3DSAMP_MIPFILTER,
+                                          D3DTEXF_LINEAR);
+                g_device->SetSamplerState(0, D3DSAMP_ADDRESSU,
+                                          D3DTADDRESS_WRAP);
+                g_device->SetSamplerState(0, D3DSAMP_ADDRESSV,
+                                          D3DTADDRESS_WRAP);
+                g_device->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
+                g_device->SetTextureStageState(0, D3DTSS_COLOROP,
+                                               D3DTOP_MODULATE);
+                g_device->SetTextureStageState(0, D3DTSS_COLORARG1,
+                                               D3DTA_TEXTURE);
+                g_device->SetTextureStageState(0, D3DTSS_COLORARG2,
+                                               D3DTA_DIFFUSE);
+                g_device->SetTextureStageState(0, D3DTSS_ALPHAOP,
+                                               D3DTOP_SELECTARG2);
+                g_device->SetTextureStageState(0, D3DTSS_ALPHAARG2,
+                                               D3DTA_DIFFUSE);
+                g_device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
+                g_device->SetTextureStageState(0,
+                    D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+                g_device->SetTextureStageState(1, D3DTSS_COLOROP,
+                                               D3DTOP_DISABLE);
+                g_device->SetTextureStageState(1, D3DTSS_ALPHAOP,
+                                               D3DTOP_DISABLE);
+                if (SUCCEEDED(g_device->BeginScene()))
+                {
+                    for (int e = 0; e < 2; ++e)
+                    {
+                        if (tris_eye[e].empty())
+                            continue;
+                        const RECT half = { LONG(e * eye_width), 0,
+                            LONG((e + 1) * eye_width), LONG(desc.Height) };
+                        g_device->SetScissorRect(&half);
+                        g_device->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST,
+                            0, nv * 2, UINT(tris_eye[e].size() / 3),
+                            tris_eye[e].data(), D3DFMT_INDEX16, out.data(),
+                            sizeof(PouchVertex));
+                    }
+                    g_device->EndScene();
+                }
+            }
+            g_device->SetRenderTarget(0, old_target);
+            g_device->SetDepthStencilSurface(old_depth);
+            g_device->SetViewport(&old_viewport);
+            if (old_target)
+                old_target->Release();
+            if (old_depth)
+                old_depth->Release();
+            if (scene_depth)
+                scene_depth->Release();
+            state->Apply();
+            state->Release();
+            static bool reported[2] = { false, false };
+            if (!reported[item])
+            {
+                reported[item] = true;
+                log("pouch: %s model drawn (%u of %u triangles in view)",
+                    item ? "medipack" : "grenade",
+                    unsigned((tris_eye[0].size() + tris_eye[1].size()) / 3),
+                    unsigned(mesh.indices.size() / 3) * 2);
+            }
+        }
+
+        // The head-frame direction of a body-frame axis (metres in the body
+        // frame -> head units), unit length.
+        bool body_axis_in_head(const float origin[3], const float body[3],
+                               int axis, float sign, float out[3])
+        {
+            float p[3] = { body[0], body[1], body[2] };
+            p[axis] += 0.1f * sign;
+            float q[3]{};
+            if (!vr_body_point_head_position(p[0], p[1], p[2], q))
+                return false;
+            float len = 0.0f;
+            for (int c = 0; c < 3; ++c)
+            {
+                out[c] = q[c] - origin[c];
+                len += out[c] * out[c];
+            }
+            len = sqrtf(len);
+            if (!(len > 1e-6f))
+                return false;
+            for (int c = 0; c < 3; ++c)
+                out[c] /= len;
+            return true;
+        }
+
         void draw_pouch_items(IDirect3DSurface9* back)
         {
             if (!stereo_same_frame_active() || !camera_first_person_active() ||
@@ -4355,10 +4892,10 @@ namespace trlvr
             const float metre = tune_world_scale();
             if (!(metre > 0.0f))
                 return;
-            static DebugLineVertex lines[2 * 2 * 160];
+            static DebugLineVertex lines[2 * 2 * 3 * 64];
             unsigned used = 0;
             const float eye_width = desc.Width * 0.5f;
-            for (int item = 0; item < 2; ++item)
+            for (int item = 0; item < 3; ++item)
             {
                 float body[3]{};
                 int held = -1;
@@ -4383,6 +4920,61 @@ namespace trlvr
                 else if (!vr_body_point_head_position(body[0], body[1],
                                                       body[2], centre))
                     continue;
+                if (pouch_mesh_ready(item))
+                {
+                    // Model axes (X right, Y down, Z forward): in the hand,
+                    // the grip's; on the body, the body's (its front, -Z,
+                    // toward the player).
+                    float axes[3][3] = { { 1, 0, 0 }, { 0, 1, 0 },
+                                         { 0, 0, 1 } };
+                    Mat4 grip;
+                    if (held >= 0)
+                    {
+                        if (vr_controller_grip_head_pose(held == 0, &grip))
+                        {
+                            for (int k = 0; k < 3; ++k)
+                            {
+                                float len = 0.0f;
+                                for (int c = 0; c < 3; ++c)
+                                    len += grip.m[k][c] * grip.m[k][c];
+                                len = sqrtf(len);
+                                for (int c = 0; c < 3; ++c)
+                                    axes[k][c] = len > 1e-6f
+                                        ? grip.m[k][c] / len : axes[k][c];
+                            }
+                            // Where the controller sits in her closed hand
+                            // (the grip origin), not at the hand model's
+                            // palm point: the fingers close round it
+                            // (user 2026-12-10: at the palm, and 4.5 cm off
+                            // it by grip X, it stayed behind the hand).
+                            for (int c = 0; c < 3; ++c)
+                                centre[c] = grip.m[3][c];
+                        }
+                    }
+                    else
+                    {
+                        float r[3], d[3], f[3];
+                        if (body_axis_in_head(centre, body, 0, 1.0f, r) &&
+                            body_axis_in_head(centre, body, 1, -1.0f, d) &&
+                            body_axis_in_head(centre, body, 2, 1.0f, f))
+                            for (int c = 0; c < 3; ++c)
+                            {
+                                axes[0][c] = r[c];
+                                axes[1][c] = d[c];
+                                axes[2][c] = f[c];
+                                // The flare's length is its Z: upright in
+                                // the pouch (user 2026-12-12: it stuck out
+                                // level), a quarter turn about the right.
+                                if (item == 2)
+                                {
+                                    axes[1][c] = -f[c];
+                                    axes[2][c] = d[c];
+                                }
+                            }
+                    }
+                    draw_pouch_model(back, desc, item, centre, axes, metre);
+                    continue;
+                }
                 // Segments in metres relative to the centre.
                 float seg[64][2][3];
                 DWORD colour[64];
@@ -4395,7 +4987,24 @@ namespace trlvr
                     seg[n][1][0] = x1; seg[n][1][1] = y1; seg[n][1][2] = z1;
                     colour[n++] = c;
                 };
-                if (item == 1)
+                if (item == 2)
+                {
+                    // Flare: a red stick 3 cm across, 18 cm long, with a
+                    // grey cap (the outline when flare.travrmesh is missing).
+                    const DWORD red = 0xFFE03020u, grey = 0xFFC0C0C0u;
+                    const float r = 0.015f, hy = 0.09f;
+                    for (int i = 0; i < 6; ++i)
+                    {
+                        const float a0 = 1.047198f * i;
+                        const float a1 = 1.047198f * (i + 1);
+                        const float x0 = r * cosf(a0), z0 = r * sinf(a0);
+                        const float x1 = r * cosf(a1), z1 = r * sinf(a1);
+                        add(x0, -hy, z0, x1, -hy, z1, grey);
+                        add(x0, hy, z0, x1, hy, z1, red);
+                        add(x0, -hy, z0, x0, hy, z0, red);
+                    }
+                }
+                else if (item == 1)
                 {
                     // Medipack 8 x 5 x 3 cm, red cross on the front face.
                     const float hx = 0.04f, hy = 0.025f, hz = 0.015f;
@@ -4995,6 +5604,7 @@ namespace trlvr
     {
         imgui_release();
         sharpen_release();
+        pouch_meshes_release();
         if (g_resolve)
         {
             g_resolve->Release();
@@ -5436,6 +6046,8 @@ namespace trlvr
             return;
         }
         g_eye_ready[drawn] = true;
+        if (drawn == 0)
+            screenshot_maybe(g_eye[0]);
 
         // Until both eyes have been drawn once, show the fresh one in both --
         // otherwise the first frames have one blank eye, which is unpleasant.

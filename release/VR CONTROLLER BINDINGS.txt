@@ -135,8 +135,13 @@ The grips become your hands; changes from the tables above:
   * Personal light: left grip at the left chest.
   * Action trigger: precision aim with guns out, otherwise Action (E). With the
     grapple attached, hold a trigger and pull your hand back to yank.
-  * Climbing: grip ledges, vines, chains and bars; pull to move, pull down
-    with both hands to climb up.
+  * Climbing: grip ladders, ledges, vines, chains and bars; pull to move,
+    pull down firmly with both hands to climb up onto a ledge. On ladders,
+    ledges and vines your view hangs from the gripping hand.
+  * Levers: grip the handle and pull. Buttons: push or touch them.
+  * Mounted guns: grip the handles to aim, trigger to fire, let go of the
+    handles to get off. Forklift: grip both sticks and push or pull each.
+  * Excalibur: swing it to attack.
   * X, Y long press and right stick long press are not used (the gestures
     above replace them). The right stick turns smoothly or in snaps
     (turn_mode). left_handed = 1 swaps the triggers' roles.

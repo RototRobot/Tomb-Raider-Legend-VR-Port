@@ -152,6 +152,13 @@ namespace trlvr
                                float* u, float* v);
     // Project an engine head-space point (game units, X right/Y down/Z
     // forward), as used by the tracked-hand grab-zone renderer.
+    // The depth range the eyes' scene projection uses (game units) and game
+    // units per head metre, to write depth values matching the scene's.
+    bool vr_scene_depth_range(float* near_z, float* far_z, float* scale);
+    // The same with the point's depth in front of the eye (metres); accepts
+    // points from 5 mm out (vr_project_head_point needs 8 cm).
+    bool vr_project_head_point_depth(Eye eye, float x, float y, float z,
+                                     float* u, float* v, float* depth);
     bool vr_project_head_point(Eye eye, float x, float y, float z,
                                float* u, float* v);
     // The headset in the runtime's tracking space (metres, x right, y up,

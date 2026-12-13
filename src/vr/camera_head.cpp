@@ -72,6 +72,10 @@ namespace trlvr
 
     namespace
     {
+        // Research logging (turret / lever / forklift segment lists, ladder
+        // wrist rests, ledge animations): silent in release builds.
+        inline void research_log(const char*, ...) {}
+
         // Most bones plus blended joints a model may have for the hand,
         // body and soft-body work (was 512; user 2026-10-18: the Lara
         // Remastered model mod has 109 bones and about 1080 blended joints,
@@ -325,6 +329,15 @@ namespace trlvr
         // (user 2026-10-12: its crosshair was low while the pistols and
         // rifle were accurate). Re-read once a second, so editing the INI
         // takes effect in game.
+        // Excalibur (the end boss fight, user 2026-12-13): aimed with the
+        // headset and the game's own auto-aim, not the controller ray, and
+        // swung to attack.
+        bool excalibur_held()
+        {
+            return laras_long_gun_held() &&
+                   strstr(g_gameplay_gun.name, "excalibur") != nullptr;
+        }
+
         float held_long_gun_aim_pitch()
         {
             if (!laras_long_gun_held() || !g_gameplay_gun.name[0])
@@ -398,6 +411,8 @@ namespace trlvr
         };
         Recoil g_recoil[2];
         bool first_person_controller_world_pose(bool left, Mat4* world);
+        void button_update();
+        void lever_update();
         // Presented frames (camera_first_person_gpu_frame_end).
         unsigned g_present_count = 0;
         void hand_world_collision(bool left, const Mat4& camera_to_world,
@@ -706,9 +721,34 @@ namespace trlvr
             unsigned misses_reported = 0;
             Mat4 world_pose = Mat4::identity();
             float tangent[2] = { 1.0f, 0.0f };
+            // How far a ladder rung snap moved world_pose from the
+            // controller at the grab; the climb pull is measured without it.
+            float snap[3] = { 0.0f, 0.0f, 0.0f };
         };
         LedgeHandGrip g_ledge_hand_grip[2];
         unsigned g_ledge_grip_serial = 0;
+        // Physical ladder climbing (ladder_view_apply, ported from the
+        // Anniversary port 2026-12-13): how far the view (and her drawn
+        // body) is above Lara's real eye, world units, and the climb key it
+        // asks for (+1 up, -1 down, 0 none).
+        float g_ladder_lead = 0.0f;
+        // Ledges: kept for the later ledge port (always off for now).
+        bool g_ledge_drive = false;
+        int g_ledge_drive_lateral = 0;   // +1 right, -1 left
+        bool g_ledge_drive_up = false;
+        bool g_ledge_drive_fast = false; // far behind: retail fast shimmy
+        // The current stroke's direction along the ledge (+1 right): the
+        // view's motion since the driving grip took over (2026-12-13).
+        int g_ledge_stroke_dir = 0;
+        float g_ledge_stroke_start[3]{};
+        float g_ladder_offset[2] = { 0.0f, 0.0f };  // horizontal (x, y)
+        int g_ladder_key_dir = 0;
+        bool g_ladder_drive = false;
+        void ladder_view_apply(float* eye);
+        void* lara_current_keylist(void* lara);
+        int lara_anim_index_of(void* lara, void* keylist);
+        bool first_person_on_ladder();
+        float ladder_rung_spacing();
         bool g_camera_head_initialized = false;
         struct GrabZoneDebug
         {
@@ -951,9 +991,145 @@ namespace trlvr
             return n;
         }
 
+        Mat4 axis_rotation(const float axis_in[3], float angle);
         float dot3(const float* a, const float* b)
         {
             return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        }
+
+        bool lara_on_turret();
+        void turret_angles_note(bool mounted_now, float gun_yaw,
+                                float gun_pitch);
+        // The mounted gun (user 2026-12-13: "the gun should rotate on its
+        // axis and Lara should stay fixed in her spot"). Retail swings her
+        // round the gun's pivot as it yaws; her body and the view are
+        // turned back by that yaw (turret_dyaw) about the pivot.
+        Mat4 g_turret_gun = Mat4::identity();   // her gun's segment
+        DWORD g_turret_gun_seen = 0;
+        bool g_turret_mounted = false;
+        DWORD g_turret_mount_at = 0;
+        // The handles as her own animation holds them (user 2026-12-13:
+        // the guessed points did not match the model's handles): her wrist
+        // segments in the gun's frame, learned while she holds them and
+        // the player does not, from 1 s after the mount.
+        float g_turret_grip_local[2][3]{};
+        bool g_turret_grip_learned[2] = { false, false };
+        // Where the view is put at the mount (user 2026-12-13: leaning in
+        // to grab could seat her too far, or inside the handles): the eye
+        // turret_seat_back m behind the pivot along the barrel ([developer]
+        // in trlvr.ini, live), from 1 s after the mount, eased in.
+        bool g_turret_seated = false;
+        float g_turret_seat_eye0[2]{};
+        float g_turret_seat_goal_dir[2]{};
+        DWORD g_turret_seat_at = 0;
+        DWORD g_turret_dismount_at = 0;   // a let-go of a handle: Action
+        float g_turret_pivot[3]{};
+        float g_turret_yaw0 = 0.0f;
+        float g_turret_dyaw = 0.0f;
+        int g_turret_barrel_sign = 1;            // local +y or -y
+        // Her own pose at the mount: retail moves her with the gun, and at
+        // the gun's limits not exactly round its pivot (user 2026-12-13:
+        // "laras body still slides away with the gun"), so she is put back
+        // by her own motion since the mount.
+        float g_turret_lara_pos0[3]{};
+        float g_turret_lara_yaw0 = 0.0f;
+        float g_turret_lara_dyaw = 0.0f;
+        Mat4 g_turret_body_fix = Mat4::identity();   // the view's fix
+        Mat4 g_turret_body_turn = Mat4::identity();  // the body's: turn only
+        bool g_turret_body_fix_on = false;
+        bool turret_fresh()
+        {
+            return g_turret_mounted && GetTickCount() - g_turret_gun_seen < 250;
+        }
+        // The gun's barrel (world, unit) and the point of its handles.
+        bool turret_barrel(float* dir, float* rear)
+        {
+            if (!turret_fresh())
+                return false;
+            float b[3] = { g_turret_gun.m[1][0] * g_turret_barrel_sign,
+                           g_turret_gun.m[1][1] * g_turret_barrel_sign,
+                           g_turret_gun.m[1][2] * g_turret_barrel_sign };
+            if (normalise3(b) < 1.0e-6f)
+                return false;
+            if (dir)
+                memcpy(dir, b, sizeof(b));
+            if (rear)
+                for (int k = 0; k < 3; ++k)
+                    rear[k] = g_turret_gun.m[3][k] -
+                              b[k] * 0.55f * tune_world_scale();
+            return true;
+        }
+        // The gun's two handles in its own frame (metres; [developer]
+        // turret_handle_back / _side / _up / _centre in trlvr.ini, live).
+        // From the gun box (-0.50 -0.95 -0.09)..(0.24 0.73 0.34) m, barrel
+        // along -y: the handles at its rear end either side of centre.
+        bool turret_handles(float out[2][3])
+        {
+            if (!turret_fresh())
+                return false;
+            // centre 0 (user 2026-12-13: -0.13 sat too far right on each
+            // handle; her left is the gun's local +x).
+            static float back = 0.62f, side = 0.17f, up = 0.12f,
+                         centre = 0.0f;
+            // From her learned wrists to the handle grips (user screenshot
+            // 2026-12-13: the grip is further out, lower and forward of her
+            // wrist): turret_grip_out / _down / _forward in metres.
+            // Second test: two hands too far forward, one too wide, one
+            // too low -> the grips at the gun's rear (local y ~0.70 m).
+            static float grip_out = 0.0f, grip_down = -0.05f,
+                         grip_forward = -0.24f;
+            static DWORD read_at = 0;
+            const DWORD now = GetTickCount();
+            if (!read_at || now - read_at > 1000)
+            {
+                read_at = now;
+                wchar_t path[MAX_PATH]{}, v[32]{};
+                swprintf_s(path, L"%strlvr.ini", exe_dir());
+                const wchar_t* keys[7] = { L"turret_handle_back",
+                    L"turret_handle_side", L"turret_handle_up",
+                    L"turret_handle_centre", L"turret_grip_out",
+                    L"turret_grip_down", L"turret_grip_forward" };
+                float* vals[7] = { &back, &side, &up, &centre, &grip_out,
+                                   &grip_down, &grip_forward };
+                for (int i = 0; i < 7; ++i)
+                    if (GetPrivateProfileStringW(L"developer", keys[i], L"", v,
+                                                 32, path))
+                        *vals[i] = (float)_wtof(v);
+            }
+            const float metre = tune_world_scale();
+            const Mat4& g = g_turret_gun;
+            float rows[3][3];
+            for (int r = 0; r < 3; ++r)
+            {
+                for (int k = 0; k < 3; ++k)
+                    rows[r][k] = g.m[r][k];
+                normalise3(rows[r]);
+            }
+            if (g_turret_grip_learned[0] && g_turret_grip_learned[1])
+            {
+                for (int h = 0; h < 2; ++h)
+                {
+                    const float* w = g_turret_grip_local[h];
+                    const float l[3] = {
+                        w[0] + (w[0] >= 0.0f ? 1.0f : -1.0f) * grip_out * metre,
+                        w[1] + g_turret_barrel_sign * grip_forward * metre,
+                        w[2] - grip_down * metre };
+                    for (int k = 0; k < 3; ++k)
+                        out[h][k] = g.m[3][k] + l[0] * rows[0][k] +
+                                    l[1] * rows[1][k] + l[2] * rows[2][k];
+                }
+                return true;
+            }
+            for (int h = 0; h < 2; ++h)
+            {
+                const float l[3] = { (centre + (h ? side : -side)) * metre,
+                                     -g_turret_barrel_sign * back * metre,
+                                     up * metre };
+                for (int k = 0; k < 3; ++k)
+                    out[h][k] = g.m[3][k] + l[0] * rows[0][k] +
+                                l[1] * rows[1][k] + l[2] * rows[2][k];
+            }
+            return true;
         }
 
         void direction_candidate(const Mat4& m, int candidate, float* out)
@@ -1160,7 +1336,15 @@ namespace trlvr
             const bool grip_aim = first_person_aim &&
                 config().controller_aim && config().hand_model == 2 &&
                 first_person_grip_aim_ready();
+            static bool sword_said = false;
+            if (first_person_aim && excalibur_held() && !sword_said)
+            {
+                sword_said = true;
+                log("aim: Excalibur drawn -- aimed with the headset and the "
+                    "game's auto-aim; swing it to attack");
+            }
             if (first_person_aim && config().controller_aim &&
+                !excalibur_held() &&
                 (grip_aim
                     ? vr_controller_grip_head_pose(aim_hand_left(),
                                                    &controller_to_head)
@@ -2006,7 +2190,48 @@ namespace trlvr
             float centre_hit_distance = 0.0f;
             bool centre_hit = false;
             bool redirected = false;
-            if (config().hmd_aim && camera_first_person_active() &&
+            // The mounted gun fires along its own barrel (user 2026-12-13:
+            // enemies did not react -- the shot went to the hand target).
+            bool turret_shot = false;
+            if (lara_on_turret())
+            {
+                __try
+                {
+                    const unsigned char* st = *reinterpret_cast<unsigned char**>(
+                        static_cast<unsigned char*>(weapon) + 0x23C);
+                    turret_shot = *reinterpret_cast<void* const*>(st + 0x100) ==
+                        *reinterpret_cast<void* const*>(0x010E537C);
+                }
+                __except(EXCEPTION_EXECUTE_HANDLER) {}
+            }
+            if (turret_shot)
+            {
+                static unsigned reports = 0;
+                if (reports++ < 12)
+                {
+                    __try
+                    {
+                        const float* t = reinterpret_cast<const float*>(
+                            static_cast<unsigned char*>(fire_data) + 0x10);
+                        const float* o = reinterpret_cast<const float*>(
+                            static_cast<unsigned char*>(weapon) + 0x10);
+                        float b[3];
+                        float off = -1.0f;
+                        float d[3] = { t[0] - o[0], t[1] - o[1], t[2] - o[2] };
+                        if (turret_barrel(b, nullptr) && normalise3(d) > 0.0f)
+                            off = acosf(fmaxf(-1.0f, fminf(1.0f, dot3(b, d)))) *
+                                  57.2957795f;
+                        research_log("turret: shot from (%.0f %.0f %.0f) to "
+                            "(%.0f %.0f %.0f), %.1f deg off the barrel, no "
+                            "redirect", o[0], o[1], o[2], t[0], t[1], t[2],
+                            off);
+                    }
+                    __except(EXCEPTION_EXECUTE_HANDLER) {}
+                }
+            }
+            // Excalibur: the game's own target (its auto-aim) is kept.
+            if (!turret_shot && !excalibur_held() && config().hmd_aim &&
+                camera_first_person_active() &&
                 g_head_aim_target_valid &&
                 GetTickCount() - g_head_aim_target_time <= 100)
             {
@@ -2688,6 +2913,7 @@ namespace trlvr
             void* prompt = nullptr;
         };
 
+        void player_state_research(void* lara, const struct TraversalProbe& probe);
         // owner: the instance whose states are read; null = the first-
         // person Lara (third person passes Lara for the animation log).
         TraversalProbe first_person_traversal_probe(void* owner = nullptr)
@@ -3352,6 +3578,70 @@ namespace trlvr
                     filtered[column] += local_eye[row] *
                                         root_to_world.m[row][column];
             }
+            // Walking backwards (user 2026-12-13: the view lurched): retail
+            // turns her round to face the way she walks, and the eye anchor
+            // (~0.45 m ahead of her root, in her frame) swung round with
+            // her. While the stick points back, and until she faces the
+            // held way again (or 1.2 s after), the anchor keeps its heading
+            // from before; then it eases back (0.15 s).
+            if (traversal == TraversalGround)
+            {
+                static bool hold = false;
+                static float held_yaw = 0.0f, applied = 0.0f;
+                static DWORD released_at = 0;
+                static LARGE_INTEGER last{}, freq{};
+                LARGE_INTEGER t{};
+                QueryPerformanceCounter(&t);
+                if (!freq.QuadPart)
+                    QueryPerformanceFrequency(&freq);
+                float dt = last.QuadPart
+                    ? float(t.QuadPart - last.QuadPart) / float(freq.QuadPart)
+                    : 0.0f;
+                last = t;
+                dt = fminf(fmaxf(dt, 0.0f), 0.1f);
+                const float root_yaw = atan2f(root_to_world.m[0][1],
+                                              root_to_world.m[0][0]);
+                float right = 0.0f, forward = 0.0f;
+                const bool back = vr_input_first_person_stick(&right,
+                                                              &forward) &&
+                                  forward < -0.3f;
+                const DWORD now = GetTickCount();
+                if (back)
+                {
+                    if (!hold)
+                    {
+                        hold = true;
+                        held_yaw = wrap_pi(root_yaw + applied);
+                        static unsigned reports = 0;
+                        if (reports++ < 10)
+                            log("first-person: walking back -- the eye "
+                                "keeps its heading while she turns round");
+                    }
+                    released_at = 0;
+                }
+                else if (hold)
+                {
+                    if (!released_at)
+                        released_at = now;
+                    if (fabsf(wrap_pi(held_yaw - root_yaw)) < 0.35f ||
+                        now - released_at > 1200)
+                        hold = false;
+                }
+                if (hold && std::isfinite(root_yaw))
+                    applied = wrap_pi(held_yaw - root_yaw);
+                else
+                    applied *= expf(-dt / 0.15f);
+                if (!std::isfinite(applied))
+                    applied = 0.0f;
+                if (fabsf(applied) > 1.0e-4f)
+                {
+                    const float c = cosf(applied), s = sinf(applied);
+                    const float x = filtered[0] - root_to_world.m[3][0];
+                    const float y = filtered[1] - root_to_world.m[3][1];
+                    filtered[0] = root_to_world.m[3][0] + x * c - y * s;
+                    filtered[1] = root_to_world.m[3][1] + x * s + y * c;
+                }
+            }
             if (traversal != TraversalGround)
             {
                 first_person_smooth_hanging_eye(filtered);
@@ -3380,6 +3670,80 @@ namespace trlvr
                 }
             }
             first_person_eye_return(filtered);
+            ladder_view_apply(filtered);
+            // Mounted gun: the view stays where she mounted it.
+            if (turret_fresh() && g_turret_body_fix_on)
+            {
+                const Mat4& f = g_turret_body_fix;
+                float out[3];
+                for (int k = 0; k < 3; ++k)
+                    out[k] = filtered[0] * f.m[0][k] + filtered[1] * f.m[1][k] +
+                             filtered[2] * f.m[2][k] + f.m[3][k];
+                // Seat: from 1 s after the mount the eye there is moved to
+                // turret_seat_back m behind the pivot on the barrel's line
+                // (horizontal), eased in over 0.4 s; leaning afterwards
+                // still moves the view.
+                const DWORD now = GetTickCount();
+                float bdir[3];
+                // At once on the mount (user 2026-12-13: easing in after
+                // 1 s was too slow).
+                if (!g_turret_seated && turret_barrel(bdir, nullptr))
+                {
+                    const float flat = sqrtf(bdir[0] * bdir[0] +
+                                             bdir[1] * bdir[1]);
+                    if (flat > 1.0e-3f)
+                    {
+                        g_turret_seated = true;
+                        g_turret_seat_at = now;
+                        g_turret_seat_eye0[0] = out[0];
+                        g_turret_seat_eye0[1] = out[1];
+                        g_turret_seat_goal_dir[0] = bdir[0] / flat;
+                        g_turret_seat_goal_dir[1] = bdir[1] / flat;
+                        // Undo the gun's own turn at this moment.
+                        const float c = cosf(-g_turret_dyaw),
+                                    s = sinf(-g_turret_dyaw);
+                        const float x = g_turret_seat_goal_dir[0],
+                                    y = g_turret_seat_goal_dir[1];
+                        g_turret_seat_goal_dir[0] = x * c - y * s;
+                        g_turret_seat_goal_dir[1] = x * s + y * c;
+                    }
+                }
+                // Off by default (user 2026-12-13: the fixed spot made the
+                // aiming worse); turret_seat_back > 0 turns it back on.
+                if (g_turret_seated)
+                {
+                    static float seat = 0.0f;
+                    static DWORD read_at = 0;
+                    if (!read_at || now - read_at > 1000)
+                    {
+                        read_at = now;
+                        wchar_t path[MAX_PATH]{}, v[32]{};
+                        swprintf_s(path, L"%strlvr.ini", exe_dir());
+                        if (GetPrivateProfileStringW(L"developer",
+                                L"turret_seat_back", L"", v, 32, path))
+                            seat = (float)_wtof(v);
+                    }
+                    const float metre = tune_world_scale();
+                    const float ease = seat > 0.0f ? 1.0f : 0.0f;
+                    for (int k = 0; k < 2; ++k)
+                    {
+                        const float goal = g_turret_pivot[k] -
+                            g_turret_seat_goal_dir[k] * seat * metre;
+                        out[k] += (goal - g_turret_seat_eye0[k]) * ease;
+                    }
+                    static bool said = false;
+                    if (!said && seat > 0.0f)
+                    {
+                        said = true;
+                        log("turret: seated -- the view moved %.2f m to %.2f m "
+                            "behind the gun's pivot",
+                            sqrtf(powf(g_turret_pivot[0] - g_turret_seat_goal_dir[0] * seat * metre - g_turret_seat_eye0[0], 2.0f) +
+                                  powf(g_turret_pivot[1] - g_turret_seat_goal_dir[1] * seat * metre - g_turret_seat_eye0[1], 2.0f)) / metre,
+                            seat);
+                    }
+                }
+                memcpy(filtered, out, sizeof(out));
+            }
             memcpy(g_first_person_last_eye, filtered,
                    sizeof(g_first_person_last_eye));
             first_person_height_diag(
@@ -3639,6 +4003,8 @@ namespace trlvr
 
                 const TraversalProbe traversal =
                     first_person_traversal_probe();
+                lever_update();
+                button_update();
                 if (traversal.kind != g_first_person_traversal)
                 {
                     const char* labels[] = { "ground", "swim", "climb" };
@@ -3700,6 +4066,7 @@ namespace trlvr
                 g_first_person_state_vtable = traversal.state_vtable;
                 climb_anim_watch(focus, traversal.state_vtable,
                                  traversal.precarious);
+                // research only (release 1.2.3): player_state_research(focus, traversal);
                 // auto_secure_catch: 0 off, 1 swing bars, 2 everything.
                 const bool auto_secure =
                     config().auto_secure_catch == 2 ||
@@ -5458,6 +5825,17 @@ namespace trlvr
             bool zone_valid = false;
             Mat4 zone_world = Mat4::identity();
             bool in_reach = false;
+            // Forklift tank stick (user 2026-12-13): the hand's travel
+            // along the first grab's forward, -1..1, and the drawn hand's
+            // world offset along it.
+            float lever = 0.0f;
+            float drawn_offset[3]{};
+            float grab_world[3]{};
+            bool grab_world_valid = false;
+            // Mounted gun: the controller at the grab, in the gun's frame.
+            Mat4 turret_rel = Mat4::identity();
+            bool turret_locked = false;
+            float turret_palm[3]{}, turret_handle[3]{};
         };
         struct BikeState
         {
@@ -5475,9 +5853,19 @@ namespace trlvr
             int zone_moving_frames[2] = { 0, 0 };
             int game_sign = 0;               // game steer sign for right
             DWORD report_at = 0;
+            DWORD bike_process_at = 0;       // Bike::Process last ran
+            bool forklift = false;           // riding, but not the bike
+            bool turret = false;             // on the mounted gun
+            int forklift_dir = 0;            // W/A/S/D mask last sent
         };
         BikeState g_bike;
         bool g_bike_bar_pin[2] = { false, false };
+        bool lara_on_turret();
+        void turret_aim_update();
+        Mat4 rotation_about_point(const float* axis, float angle,
+                                  const float* point);
+        bool forklift_stick_fresh(int hand);
+        bool forklift_hand_rot(int hand, Mat4* rot);
 
         bool camera_bike_hand_on_bar(int hand)
         {
@@ -5493,6 +5881,10 @@ namespace trlvr
                         hand == 0 ? "left" : "right", why);
                 g_bike.bar[hand].held = false;
                 g_bike_bar_pin[hand] = false;
+                g_bike.bar[hand].lever = 0.0f;
+                g_bike.bar[hand].grab_world_valid = false;
+                memset(g_bike.bar[hand].drawn_offset, 0,
+                       sizeof(g_bike.bar[hand].drawn_offset));
             }
             g_bike.steer_valid = false;
             g_bike.throttle_valid = false;
@@ -5504,9 +5896,11 @@ namespace trlvr
             if (g_bike.frame == g_present_count)
                 return;
             g_bike.frame = g_present_count;
+            // The mounted gun (state id 48) uses the same handle grips.
+            g_bike.turret = lara_on_turret();
             const bool riding = config().hands_on_controllers &&
                 config().bike_handlebars > 0 && g_first_person_active &&
-                lara_riding_vehicle();
+                (lara_riding_vehicle() || g_bike.turret);
             if (riding != g_bike.riding)
             {
                 g_bike.riding = riding;
@@ -5556,6 +5950,29 @@ namespace trlvr
                 }
                 if (b.zone_valid)
                     b.zone_world = b.zone_local * root;
+                if (g_bike.turret && w >= 0 && !b.held && turret_fresh() &&
+                    GetTickCount() - g_turret_mount_at > 1000)
+                {
+                    // Her wrist plus 6 cm along it toward the fingers (the
+                    // segment's local axis with the longest reach is not
+                    // known; the wrist alone is close enough for a 25 cm
+                    // zone).
+                    const Mat4 wrist = matrix_from_floats(lara_matrices +
+                                                          w * 16);
+                    const Mat4 inv = rigid_inverse(g_turret_gun);
+                    float l[3];
+                    for (int k = 0; k < 3; ++k)
+                        l[k] = wrist.m[3][0] * inv.m[0][k] +
+                               wrist.m[3][1] * inv.m[1][k] +
+                               wrist.m[3][2] * inv.m[2][k] + inv.m[3][k];
+                    const bool first = !g_turret_grip_learned[hand];
+                    memcpy(g_turret_grip_local[hand], l, sizeof(l));
+                    g_turret_grip_learned[hand] = true;
+                    if (first)
+                        log("turret: %s handle learned from her hand at gun "
+                            "local (%.2f %.2f %.2f) m", left ? "left" : "right",
+                            l[0] / scale, l[1] / scale, l[2] / scale);
+                }
                 // Within reach: the palm 0.22 m from the bar.
                 float d = 1.0e9f;
                 float palm[3];
@@ -5572,7 +5989,37 @@ namespace trlvr
                     }
                     d = sqrtf(d) / scale;
                 }
-                b.in_reach = d <= 0.22f && !weapon_drawn_in_hand(hand);
+                // On the mounted gun: within 0.35 m of its handles (her
+                // animated hands are not where the player reaches; log
+                // 2026-12-13: 0.38-0.44 m off).
+                float grips[2][3];
+                if (g_bike.turret && scale > 0.0f &&
+                    turret_handles(grips) &&
+                    vr_hand_palm_head_position(left, palm))
+                {
+                    const Mat4 at = translation(palm[0], palm[1], palm[2]) *
+                                    eye;
+                    d = 1.0e9f;
+                    for (int h = 0; h < 2; ++h)
+                    {
+                        float e2 = 0.0f;
+                        for (int k = 0; k < 3; ++k)
+                            e2 += (at.m[3][k] - grips[h][k]) *
+                                  (at.m[3][k] - grips[h][k]);
+                        if (sqrtf(e2) / scale < d)
+                        {
+                            d = sqrtf(e2) / scale;
+                            for (int k = 0; k < 3; ++k)
+                            {
+                                b.turret_palm[k] = at.m[3][k];
+                                b.turret_handle[k] = grips[h][k];
+                            }
+                        }
+                    }
+                    b.in_reach = d <= 0.25f;
+                }
+                else
+                    b.in_reach = d <= 0.22f && !weapon_drawn_in_hand(hand);
                 // A grip press toggles the hold (user 2026-10-11).
                 const bool grip = vr_input_grip_held(left);
                 const bool edge = grip && !b.grip_was;
@@ -5582,12 +6029,22 @@ namespace trlvr
                 if (b.held)
                 {
                     b.held = false;
+                    // Mounted gun: letting go of a handle gets off it, as
+                    // the off-hand trigger (Action) does (user 2026-12-13).
+                    if (g_bike.turret && b.turret_locked)
+                    {
+                        g_turret_dismount_at = GetTickCount();
+                        for (int o = 0; o < 2; ++o)
+                            g_bike.bar[o].held = false;
+                        log("turret: %s hand let go of a handle -- getting "
+                            "off the gun", left ? "left" : "right");
+                    }
                     log("bike: %s hand let go of the handlebar",
                         left ? "left" : "right");
                     vr_input_handhold_haptic(left);
                     continue;
                 }
-                if (weapon_drawn_in_hand(hand))
+                if (weapon_drawn_in_hand(hand) && !g_bike.turret)
                     continue;
                 if (!b.in_reach)
                 {
@@ -5609,6 +6066,33 @@ namespace trlvr
                     }
                 }
                 b.held = true;
+                b.turret_locked = false;
+                if (g_bike.turret && turret_fresh())
+                {
+                    Mat4 world;
+                    g_recoil_bypass = true;
+                    if (first_person_controller_world_pose(left, &world))
+                    {
+                        // Her hand closes on the handle: the controller is
+                        // moved by the palm-to-handle gap.
+                        for (int k = 0; k < 3; ++k)
+                            world.m[3][k] += b.turret_handle[k] -
+                                             b.turret_palm[k];
+                        b.turret_rel = world * rigid_inverse(g_turret_gun);
+                        b.turret_locked = true;
+                    }
+                    g_recoil_bypass = false;
+                }
+                b.lever = 0.0f;
+                memset(b.drawn_offset, 0, sizeof(b.drawn_offset));
+                {
+                    Mat4 world;
+                    b.grab_world_valid =
+                        first_person_controller_world_pose(left, &world);
+                    for (int k = 0; k < 3; ++k)
+                        b.grab_world[k] = world.m[3][k] -
+                                          b.zone_world.m[3][k];
+                }
                 vr_input_handhold_haptic(left);
                 log("bike: %s hand gripped the handlebar (%.2f m from it)",
                     left ? "left" : "right", d);
@@ -5622,6 +6106,71 @@ namespace trlvr
                         "drawn)", hand == 0 ? "left" : "right");
                 }
                 g_bike_bar_pin[hand] = g_bike.bar[hand].held;
+            }
+
+            // Forklift (user 2026-12-13): Lara's VehicleState, but
+            // Bike::Process is not running. Its two tank sticks: each held
+            // hand's travel forward / back along the first grab's forward,
+            // -1..1 over bike_steer_range; the drawn hand moves with it.
+            {
+                const DWORD now = GetTickCount();
+                const bool forklift = !g_bike.turret &&
+                    (!g_bike.bike_process_at ||
+                     now - g_bike.bike_process_at > 500);
+                turret_aim_update();
+                if (forklift != g_bike.forklift)
+                {
+                    g_bike.forklift = forklift;
+                    log("bike: %s", forklift
+                        ? "no motorbike physics running -- treating the "
+                          "vehicle as the forklift (tank sticks)"
+                        : "motorbike physics running (handlebars)");
+                }
+                const float range = fmaxf(0.03f, config().bike_steer_range);
+                for (int hand = 0; hand < 2; ++hand)
+                {
+                    BikeBar& b = g_bike.bar[hand];
+                    float pos[3], rot[9];
+                    if (forklift_stick_fresh(hand))
+                    {
+                        // The stick segment sets the lever and the hand.
+                        memset(b.drawn_offset, 0, sizeof(b.drawn_offset));
+                        continue;
+                    }
+                    if (!forklift || !b.held ||
+                        !vr_controller_tracking_pose(hand == 0, pos, rot))
+                    {
+                        b.lever = 0.0f;
+                        memset(b.drawn_offset, 0, sizeof(b.drawn_offset));
+                        continue;
+                    }
+                    // Along the headset's forward at the first grab
+                    // (positive = forward, as the bike's steering uses).
+                    const float travel =
+                        (pos[0] - b.pos0[0]) * g_bike.fwd[0] +
+                        (pos[2] - b.pos0[2]) * g_bike.fwd[1];
+                    b.lever = fmaxf(-1.0f, fminf(1.0f, travel / range));
+                    // Drawn: the controller's world travel since the grab
+                    // (relative to the bar), level and at most the range.
+                    Mat4 world;
+                    if (b.grab_world_valid &&
+                        first_person_controller_world_pose(hand == 0,
+                                                           &world))
+                    {
+                        float off[3];
+                        for (int k = 0; k < 3; ++k)
+                            off[k] = (world.m[3][k] - b.zone_world.m[3][k]) -
+                                     b.grab_world[k];
+                        off[2] = 0.0f;
+                        const float len = sqrtf(off[0] * off[0] +
+                                                off[1] * off[1]);
+                        const float limit = range * scale;
+                        const float k_scale = len > limit && len > 0.0f
+                            ? limit / len : 1.0f;
+                        for (int k = 0; k < 3; ++k)
+                            b.drawn_offset[k] = off[k] * k_scale;
+                    }
+                }
             }
 
             // Steering: each held hand's travel along the forward of the
@@ -5689,6 +6238,7 @@ namespace trlvr
             const bool active = g_bike.riding && config().bike_handlebars >= 2;
             __try
             {
+                g_bike.bike_process_at = GetTickCount();
                 g_bike.speed = *reinterpret_cast<const float*>(
                     static_cast<const unsigned char*>(self) + 0x284);
             }
@@ -5744,18 +6294,33 @@ namespace trlvr
         }
 
         Mat4 first_person_hand_delta(int hand, const Mat4& original_wrist,
-                                     const Mat4& controller)
+                                     const Mat4& controller_in)
         {
             // Immersive controls off: her animated hands, untracked.
             if (!config().hands_on_controllers)
                 return Mat4::identity();
+            Mat4 controller = controller_in;
+            // On the mounted gun's handles: the hand stays where it took
+            // hold of the gun, as the gun turns.
+            const bool on_gun = camera_bike_hand_on_bar(hand) &&
+                g_bike.turret && g_bike.bar[hand].turret_locked &&
+                turret_fresh();
+            if (on_gun)
+                controller = g_bike.bar[hand].turret_rel * g_turret_gun;
             // On the handlebar: her hand on the bar (the bar pose learned
             // while she was not shooting).
-            if (camera_bike_hand_on_bar(hand))
-                return g_bike.bar[hand].zone_valid
-                    ? rigid_inverse(original_wrist) *
-                      g_bike.bar[hand].zone_world
+            if (camera_bike_hand_on_bar(hand) && !on_gun)
+            {
+                const BikeBar& b = g_bike.bar[hand];
+                Mat4 on_stick;
+                if (b.zone_valid && forklift_hand_rot(hand, &on_stick))
+                    return rigid_inverse(original_wrist) * on_stick;
+                return b.zone_valid
+                    ? rigid_inverse(original_wrist) * b.zone_world *
+                      translation(b.drawn_offset[0], b.drawn_offset[1],
+                                  b.drawn_offset[2])
                     : Mat4::identity();
+            }
             if (first_person_grip_model_ready(hand))
             {
                 Mat4 grip_hand;
@@ -5961,6 +6526,665 @@ namespace trlvr
         bool weapon_is_pistol(const char* name)
         {
             return name && strncmp(name, "handgun", 7) == 0;
+        }
+
+        // Ladders (user 2026-12-12: "snap to a rung rather than just
+        // grabbing vaguely in the ladder zone").
+        // Climbable vines are the wall-vertical-pole states (user
+        // 2026-12-13: vines like the physical ladders); no rungs.
+        bool first_person_on_vine()
+        {
+            return g_first_person_vine_climbing &&
+                   (g_first_person_state_vtable == 0x00F05910 ||  // WallVertPoleAttached
+                    g_first_person_state_vtable == 0x00F05924);   // WallVertPoleAirAttach
+        }
+
+        bool first_person_on_ladder()
+        {
+            return g_first_person_vine_climbing &&
+                   (g_first_person_state_vtable == 0x00F05C80 ||  // LadderAttached
+                    g_first_person_state_vtable == 0x00F0578C ||  // LadderAirAttach
+                    first_person_on_vine());
+        }
+
+        // Rung spacing in metres (0.388 measured 2026-12-12: her resting
+        // wrists sit on a 0.388 m grid, 0.777 m per hand per climb cycle):
+        // [developer] ladder_rung_spacing, read
+        // once a second so it can be tuned live (0 = no rung snap).
+        void freefall_body_offset(float* back, float* up)
+        {
+            static float cached[2] = { 0.15f, 0.10f };
+            static DWORD read_at = 0;
+            const DWORD now = GetTickCount();
+            if (!read_at || now - read_at >= 1000)
+            {
+                read_at = now;
+                wchar_t path[MAX_PATH]{};
+                swprintf_s(path, L"%strlvr.ini", exe_dir());
+                const wchar_t* keys[2] = { L"freefall_body_back",
+                                           L"freefall_body_up" };
+                const float defaults[2] = { 0.15f, 0.10f };
+                for (int i = 0; i < 2; ++i)
+                {
+                    wchar_t text[64]{};
+                    GetPrivateProfileStringW(L"developer", keys[i], L"", text,
+                                             64, path);
+                    wchar_t* end = nullptr;
+                    const float v = text[0] ? wcstof(text, &end)
+                                            : defaults[i];
+                    const float next = std::isfinite(v) && fabsf(v) <= 1.0f
+                        ? v : defaults[i];
+                    if (next != cached[i])
+                        log("first-person: free fall body %s %.2f m",
+                            i ? "up" : "back", next);
+                    cached[i] = next;
+                }
+            }
+            *back = cached[0];
+            *up = cached[1];
+        }
+
+        float ladder_rung_spacing()
+        {
+            if (first_person_on_vine())
+                return 0.0f;        // a vine: grab anywhere
+            static float cached = 0.388f;
+            static DWORD read_at = 0;
+            const DWORD now = GetTickCount();
+            if (read_at && now - read_at < 1000)
+                return cached;
+            read_at = now;
+            wchar_t text[64]{}, path[MAX_PATH]{};
+            swprintf_s(path, L"%strlvr.ini", exe_dir());
+            GetPrivateProfileStringW(L"developer", L"ladder_rung_spacing",
+                                     L"", text, 64, path);
+            wchar_t* end = nullptr;
+            const float value = text[0] ? wcstof(text, &end) : 0.388f;
+            const float next = (!text[0] || end != text) &&
+                std::isfinite(value) && value >= 0.0f && value <= 1.0f
+                ? value : 0.388f;
+            if (next != cached || read_at == now)
+            {
+                static bool first = true;
+                if (first || next != cached)
+                    log("first-person: ladder rung spacing %.3f m%s", next,
+                        next <= 0.0f ? " (rung snap off)" : "");
+                first = false;
+            }
+            cached = next;
+            return cached;
+        }
+
+        // Physical ladder climbing (user 2026-12-12: "like Vertigo or
+        // Boneworks ... pulling your body up, your arms have a purchase on
+        // the ladder"; the stroke -> up/down key system misfired and moved
+        // at a fixed rate). [controls] ladder_climb = physics (default) or
+        // stroke (the old system).
+        // While a hand holds a rung the VIEW is moved so that hand's
+        // controller stays on its pinned rung: pull down 20 cm and the view
+        // rises 20 cm, at any speed. Lara's real position follows with the
+        // game's own climb (keys asked through camera_first_person_ladder_
+        // drive), only when the view is well ahead of her, so the top /
+        // bottom exits and collision stay retail's. Her body is drawn at
+        // the view's height (full-body draw), the arms reaching the rungs.
+        // Ledges (from the Anniversary port, build 6F4393D0 onwards):
+        // [controls] ledge_climb = physics (default) / stroke.
+        bool ledge_physics_enabled()
+        {
+            static bool cached = true;
+            static DWORD read_at = 0;
+            const DWORD now = GetTickCount();
+            if (read_at && now - read_at < 1000)
+                return cached;
+            read_at = now;
+            wchar_t text[32]{}, path[MAX_PATH]{};
+            swprintf_s(path, L"%strlvr.ini", exe_dir());
+            GetPrivateProfileStringW(L"controls", L"ledge_climb",
+                                     L"physics", text, 32, path);
+            const bool next = _wcsicmp(text, L"stroke") != 0;
+            static bool first = true;
+            if (first || next != cached)
+                log("first-person: ledge hanging %s", next
+                    ? "physical (the view follows the gripping hand)"
+                    : "by stroke (pulls press the shimmy keys)");
+            first = false;
+            cached = next;
+            return cached;
+        }
+
+        bool ladder_physics_enabled()
+        {
+            static bool cached = true;
+            static DWORD read_at = 0;
+            const DWORD now = GetTickCount();
+            if (read_at && now - read_at < 1000)
+                return cached;
+            read_at = now;
+            wchar_t text[32]{}, path[MAX_PATH]{};
+            swprintf_s(path, L"%strlvr.ini", exe_dir());
+            GetPrivateProfileStringW(L"controls", L"ladder_climb",
+                                     L"physics", text, 32, path);
+            const bool next = _wcsicmp(text, L"stroke") != 0;
+            static bool first = true;
+            if (first || next != cached)
+                log("first-person: ladder climbing %s", next
+                    ? "physical (the view follows the gripping hand)"
+                    : "by stroke (pulls press up / down)");
+            first = false;
+            cached = next;
+            return cached;
+        }
+
+        // Let go with a hand-made lead, the direction Lara catches up in
+        // (+1 / -1): ladder height, ledge along-axis. 0 = no carry -- the
+        // view then just follows her and no keys are asked for (user
+        // 2026-12-13: stepping onto a ladder, her own mount rose past the
+        // view, which then asked to climb down and she stepped off).
+        int g_ladder_carry_z = 0;
+        int g_ledge_carry_along = 0;
+
+        void ladder_view_apply(float* eye)
+        {
+            static bool valid = false;
+            static float virt[3] = { 0.0f, 0.0f, 0.0f };
+            static int driver = -1;
+            static unsigned driver_serial = 0;
+            static float release_z = 0.0f;
+            static int last_dir = 0;
+            static LARGE_INTEGER last{}, frequency{};
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            if (!frequency.QuadPart)
+                QueryPerformanceFrequency(&frequency);
+            float dt = valid && frequency.QuadPart
+                ? float(now.QuadPart - last.QuadPart) /
+                  float(frequency.QuadPart) : 0.0f;
+            last = now;
+            dt = fminf(fmaxf(dt, 0.0f), 0.1f);
+            const float scale = tune_world_scale();
+            const float real[3] = { eye[0], eye[1], eye[2] };
+            g_ladder_drive = false;
+            g_ladder_key_dir = 0;
+            g_ledge_drive = false;
+            g_ledge_drive_lateral = 0;
+            g_ledge_drive_up = false;
+            if (!std::isfinite(real[0]) || !std::isfinite(real[1]) ||
+                !std::isfinite(real[2]) || !(scale > 0.0f) ||
+                !config().gesture_controls)
+            {
+                valid = false;
+                g_ladder_lead = 0.0f;
+                g_ladder_offset[0] = g_ladder_offset[1] = 0.0f;
+                return;
+            }
+            const bool ladder = first_person_on_ladder() &&
+                                ladder_physics_enabled();
+            // Ledges (user 2026-12-13: as the ladders; Anniversary's).
+            const bool ledge = !ladder && g_first_person_ledge_hanging &&
+                               !g_first_person_bar_hanging &&
+                               !g_first_person_ledge_climbing &&
+                               !g_first_person_vine_climbing &&
+                               ledge_physics_enabled();
+            // on_ladder: on a hold this system drives (ladder or ledge).
+            const bool on_ladder = ladder || ledge;
+            const bool both_hands = g_ledge_hand_grip[0].held &&
+                                    g_ledge_hand_grip[1].held;
+            // Only on a ladder and for a short settle after it (user
+            // 2026-12-13: walking afterwards, the view trailed her and her
+            // body showed in front -- the settle never ended while moving).
+            static DWORD left_ladder_at = 0;
+            static bool engaged = false;
+            if (on_ladder)
+            {
+                engaged = true;
+                left_ladder_at = 0;
+            }
+            else if (engaged && !left_ladder_at)
+                left_ladder_at = GetTickCount();
+            // Off the ladder the view goes straight back onto her (user
+            // 2026-12-13: even the short settle read as "a half moment"
+            // broken when walking off).
+            if (!engaged || !on_ladder)
+            {
+                engaged = false;
+                left_ladder_at = 0;
+                valid = false;
+                g_ladder_lead = 0.0f;
+                g_ladder_offset[0] = g_ladder_offset[1] = 0.0f;
+                return;
+            }
+            // The newest held grip drives.
+            int hand = -1;
+            unsigned newest = 0;
+            if (on_ladder)
+                for (int h = 0; h < 2; ++h)
+                    if (g_ledge_hand_grip[h].held &&
+                        g_ledge_hand_grip[h].serial >= newest)
+                    {
+                        newest = g_ledge_hand_grip[h].serial;
+                        hand = h;
+                    }
+            if (!valid)
+            {
+                memcpy(virt, real, sizeof(virt));
+                valid = true;
+            }
+            // Toward the ladder (horizontal unit vector), for the lean
+            // limits; from her eye to the driving hand's rung.
+            float toward[2] = { 0.0f, 0.0f };
+            bool have_toward = false;
+            if (hand >= 0)
+            {
+                g_ladder_carry_z = 0;
+                g_ledge_carry_along = 0;
+                LedgeHandGrip& grip = g_ledge_hand_grip[hand];
+                const float tx = grip.world_pose.m[3][0] - real[0];
+                const float ty = grip.world_pose.m[3][1] - real[1];
+                const float tl = sqrtf(tx * tx + ty * ty);
+                if (std::isfinite(tl) && tl > 0.02f * scale)
+                {
+                    toward[0] = tx / tl;
+                    toward[1] = ty / tl;
+                    have_toward = true;
+                }
+                Mat4 controller;
+                g_recoil_bypass = true;
+                const bool posed = first_person_controller_world_pose(
+                    hand == 0, &controller);
+                g_recoil_bypass = false;
+                if (posed)
+                {
+                    // The game camera still carries last frame's view, so
+                    // this gap is how far the view must move this frame:
+                    // the body hangs from the hand in every direction (user
+                    // 2026-12-12: pull in / out and left / right too).
+                    float d[3];
+                    for (int k = 0; k < 3; ++k)
+                        d[k] = grip.world_pose.m[3][k] - grip.snap[k] -
+                               controller.m[3][k];
+                    if (driver != hand || driver_serial != grip.serial)
+                    {
+                        // A new driving grip starts where its hand is
+                        // (no jump); the drawn hand stays on its rung.
+                        driver = hand;
+                        driver_serial = grip.serial;
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            grip.snap[k] += d[k];
+                            d[k] = 0.0f;
+                        }
+                        memcpy(g_ledge_stroke_start, virt,
+                               sizeof(g_ledge_stroke_start));
+                    }
+                    // One hand on a ledge: the view keeps its height (user
+                    // 2026-12-13: "extra head bob" -- each stroke's arm arc
+                    // lifted and dropped the view). Height moves only with
+                    // both hands, as in the pull-up.
+                    if (ledge && !both_hands)
+                    {
+                        grip.snap[2] += d[2];
+                        d[2] = 0.0f;
+                    }
+                    // Called again before the camera took the last result
+                    // (same camera position): redo from the same base
+                    // rather than adding the same gap twice.
+                    static float seen_camera[3] = { 0.0f, 0.0f, 0.0f };
+                    static float base[3] = { 0.0f, 0.0f, 0.0f };
+                    const float* camera = reinterpret_cast<const float*>(
+                        static_cast<const unsigned char*>(kMainCamera) +
+                        kOffCwTransform) + 12;
+                    if (camera[0] != seen_camera[0] ||
+                        camera[1] != seen_camera[1] ||
+                        camera[2] != seen_camera[2])
+                    {
+                        memcpy(seen_camera, camera, sizeof(seen_camera));
+                        memcpy(base, virt, sizeof(base));
+                    }
+                    const float gap = sqrtf(d[0] * d[0] + d[1] * d[1] +
+                                            d[2] * d[2]);
+                    if (std::isfinite(gap) && gap < 0.5f * scale)
+                        for (int k = 0; k < 3; ++k)
+                            virt[k] = base[k] + d[k];
+                }
+            }
+            else
+            {
+                const bool just_released = driver >= 0;
+                driver = -1;
+                // Let go (user 2026-12-13: the glide back was "a tad
+                // floaty"): where Lara's own climb / shimmy is still
+                // catching up (ladder: over 0.08 m up or down; ledge: over
+                // 0.05 m along it) the view holds still in the world and she
+                // comes to it; the rest drops back fast (0.06 s) while the
+                // view moves with her.
+                const float fast = expf(-dt / 0.06f);
+                float off[3];
+                for (int i = 0; i < 3; ++i)
+                    off[i] = virt[i] - real[i];
+                if (just_released)
+                {
+                    g_ladder_carry_z = ladder && fabsf(off[2]) >= 0.08f * scale
+                        ? (off[2] > 0.0f ? 1 : -1) : 0;
+                    float along0 = 0.0f;
+                    if (ledge && g_first_person_hold_axis_valid)
+                        along0 = off[0] * g_first_person_hold_axis[0] +
+                                 off[1] * g_first_person_hold_axis[1];
+                    g_ledge_carry_along = fabsf(along0) >= 0.05f * scale
+                        ? (along0 > 0.0f ? 1 : -1) : 0;
+                }
+                if (g_ladder_carry_z != 0 &&
+                    off[2] * g_ladder_carry_z < 0.08f * scale)
+                    g_ladder_carry_z = 0;
+                if (!(ladder && g_ladder_carry_z != 0))
+                    virt[2] = real[2] + off[2] * fast;
+                if (ledge && g_first_person_hold_axis_valid)
+                {
+                    const float ax = g_first_person_hold_axis[0];
+                    const float ay = g_first_person_hold_axis[1];
+                    const float along = off[0] * ax + off[1] * ay;
+                    const float across_x = off[0] - along * ax;
+                    const float across_y = off[1] - along * ay;
+                    if (g_ledge_carry_along != 0 &&
+                        along * g_ledge_carry_along < 0.05f * scale)
+                        g_ledge_carry_along = 0;
+                    const bool keep_along = g_ledge_carry_along != 0;
+                    // Keep: the along part stays put in the world.
+                    const float new_along = keep_along ? along : along * fast;
+                    virt[0] = real[0] + new_along * ax + across_x * fast;
+                    virt[1] = real[1] + new_along * ay + across_y * fast;
+                }
+                else
+                {
+                    virt[0] = real[0] + off[0] * fast;
+                    virt[1] = real[1] + off[1] * fast;
+                }
+            }
+            // Limits: within 0.7 m of her up / down; sideways 0.35 m; out
+            // from the ladder 0.35 m, in toward it 0.12 m (the head stays
+            // out of the rungs).
+            // A ledge: up 0.35 m with both hands (the climb starts at
+            // 0.22), 0.20 with one; down 0.30 m; sideways 0.5 m.
+            // One limit for one or two hands (user 2026-12-13: letting go
+            // of a hand dropped the view from 0.35 to 0.20 -- a head bob).
+            const float up_limit = (ledge ? 0.40f : 0.7f) * scale;
+            const float down_limit = (ledge ? 0.30f : 0.7f) * scale;
+            const float side_limit = (ledge ? 0.5f : 0.35f) * scale;
+            virt[2] = fmaxf(real[2] - down_limit, fminf(real[2] + up_limit,
+                                                        virt[2]));
+            {
+                float hx = virt[0] - real[0], hy = virt[1] - real[1];
+                if (have_toward)
+                {
+                    float in = hx * toward[0] + hy * toward[1];
+                    float side = -hx * toward[1] + hy * toward[0];
+                    in = fmaxf(-0.35f * scale, fminf(0.12f * scale, in));
+                    side = fmaxf(-side_limit, fminf(side_limit, side));
+                    hx = in * toward[0] - side * toward[1];
+                    hy = in * toward[1] + side * toward[0];
+                }
+                else
+                {
+                    const float hl = sqrtf(hx * hx + hy * hy);
+                    if (std::isfinite(hl) && hl > 0.35f * scale)
+                    {
+                        hx *= 0.35f * scale / hl;
+                        hy *= 0.35f * scale / hl;
+                    }
+                }
+                virt[0] = real[0] + hx;
+                virt[1] = real[1] + hy;
+            }
+            g_ladder_lead = virt[2] - real[2];
+            g_ladder_offset[0] = virt[0] - real[0];
+            g_ladder_offset[1] = virt[1] - real[1];
+            if (hand < 0 && fabsf(g_ladder_lead) < 0.002f * scale &&
+                fabsf(g_ladder_offset[0]) < 0.002f * scale &&
+                fabsf(g_ladder_offset[1]) < 0.002f * scale)
+            {
+                g_ladder_lead = 0.0f;
+                g_ladder_offset[0] = g_ladder_offset[1] = 0.0f;
+                memcpy(virt, real, sizeof(virt));
+                if (!on_ladder)
+                {
+                    engaged = false;
+                    left_ladder_at = 0;
+                    valid = false;
+                }
+            }
+            memcpy(eye, virt, sizeof(virt));
+            const float virtual_z = virt[2];
+
+            // Lara follows: climb toward the view when it leads by over
+            // 0.18 m; stop under 0.08 m. Retail finishes its step after the
+            // key is let go (up to one 0.39 m rung), so the reverse
+            // direction needs the hand to have pulled that way since, or
+            // a lead past 0.5 m.
+            if (!on_ladder)
+            {
+                last_dir = 0;
+                return;
+            }
+            if (ledge)
+            {
+                // Shimmy toward the view along the ledge (her right is the
+                // hold axis: left wrist -> right wrist): start past 0.15 m,
+                // stop under 0.05 m. Climb up past 0.22 m over her with
+                // both hands held; let go of that under 0.12 m.
+                last_dir = 0;
+                g_ledge_drive = true;
+                static int lateral = 0;
+                static bool up = false;
+                static bool fast = false;
+                float along = 0.0f;
+                const float ax = g_first_person_hold_axis[0];
+                const float ay = g_first_person_hold_axis[1];
+                if (g_first_person_hold_axis_valid)
+                    along = (g_ladder_offset[0] * ax +
+                             g_ladder_offset[1] * ay) / scale;
+                // The stroke: how the hands moved the view since the
+                // driving grip took over. Lara is only sent the way the
+                // hands pull (retail's shimmy steps and fast traverse carry
+                // her past the view; chasing back read as getting stuck,
+                // user 2026-12-13), unless she is far off (0.45 m).
+                if (hand >= 0 && g_first_person_hold_axis_valid)
+                {
+                    const float s = ((virt[0] - g_ledge_stroke_start[0]) * ax +
+                                     (virt[1] - g_ledge_stroke_start[1]) * ay) /
+                                    scale;
+                    if (fabsf(s) > 0.04f)
+                        g_ledge_stroke_dir = s > 0.0f ? 1 : -1;
+                }
+                if (lateral > 0 && along < 0.04f)
+                    lateral = 0;
+                else if (lateral < 0 && along > -0.04f)
+                    lateral = 0;
+                if (lateral == 0)
+                {
+                    const int want = along > 0.10f ? 1 : along < -0.10f ? -1
+                                                                        : 0;
+                    if (want != 0 && (want == g_ledge_stroke_dir ||
+                                      fabsf(along) > 0.45f))
+                        lateral = want;
+                }
+                // Hands off: only a carried lead moves her, all the way in.
+                if (hand < 0)
+                    lateral = g_ledge_carry_along;
+                // Stall (user 2026-12-13: shimmying from a braced ledge
+                // onto a free-hanging stretch she stopped and would not
+                // move again with the hands, though the stick works): the
+                // key held 0.5 s with her root moved under 3 cm -- let go
+                // of it for 0.15 s and press again (a fresh press, as a
+                // stick swing gives). Logs her animation for research.
+                {
+                    static DWORD repress_until = 0, since = 0;
+                    static float at[2] = { 0.0f, 0.0f };
+                    static unsigned stalls = 0;
+                    const DWORD now_ms = GetTickCount();
+                    float root[2] = { real[0], real[1] };
+                    __try
+                    {
+                        const unsigned char* lara =
+                            *reinterpret_cast<unsigned char* const*>(
+                                kPlayerInstance);
+                        if (lara)
+                        {
+                            root[0] = *reinterpret_cast<const float*>(
+                                lara + 0x10);
+                            root[1] = *reinterpret_cast<const float*>(
+                                lara + 0x14);
+                        }
+                    }
+                    __except(EXCEPTION_EXECUTE_HANDLER) {}
+                    if ((int)(repress_until - now_ms) > 0)
+                        lateral = 0;
+                    else if (lateral == 0)
+                        since = 0;
+                    else if (!since)
+                    {
+                        since = now_ms;
+                        at[0] = root[0];
+                        at[1] = root[1];
+                    }
+                    else
+                    {
+                        const float mx = root[0] - at[0];
+                        const float my = root[1] - at[1];
+                        const float moved = sqrtf(mx * mx + my * my) / scale;
+                        if (moved > 0.03f)
+                        {
+                            since = now_ms;
+                            at[0] = root[0];
+                            at[1] = root[1];
+                        }
+                        else if (now_ms - since > 500)
+                        {
+                            int anim = -1;
+                            void* lara = nullptr;
+                            __try
+                            {
+                                lara = *reinterpret_cast<void* const*>(
+                                    kPlayerInstance);
+                                if (lara)
+                                    anim = lara_anim_index_of(
+                                        lara, lara_current_keylist(lara));
+                            }
+                            __except(EXCEPTION_EXECUTE_HANDLER) {}
+                            if (stalls++ < 40)
+                                log("controls: ledge shimmy %s stalled 0.5 s "
+                                    "(view %+.2f m along, animation %d) -- "
+                                    "key released for a fresh press",
+                                    lateral > 0 ? "right" : "left", along,
+                                    anim);
+                            repress_until = now_ms + 150;
+                            since = 0;
+                            lateral = 0;
+                        }
+                    }
+                }
+                // Research: her animations while hanging (which one is the
+                // braced -> free-hanging change).
+                {
+                    static int last_anim = -2;
+                    static unsigned anim_reports = 0;
+                    int anim = -1;
+                    __try
+                    {
+                        void* lara = *reinterpret_cast<void* const*>(
+                            kPlayerInstance);
+                        if (lara)
+                            anim = lara_anim_index_of(
+                                lara, lara_current_keylist(lara));
+                    }
+                    __except(EXCEPTION_EXECUTE_HANDLER) {}
+                    if (anim != last_anim && anim_reports < 120)
+                    {
+                        ++anim_reports;
+                        research_log("research: ledge animation %d (key %s, view "
+                            "%+.2f m along)", anim,
+                            lateral > 0 ? "right" : lateral < 0 ? "left"
+                                                               : "none",
+                            along);
+                    }
+                    last_anim = anim;
+                }
+                // Far behind the hands: retail's fast shimmy catches up.
+                fast = lateral != 0 && (fast ? fabsf(along) > 0.15f
+                                             : fabsf(along) > 0.30f);
+                g_ledge_drive_fast = fast;
+                // Climb up: a deliberate two-hand pull down -- the view
+                // risen 0.15 m within the last 0.8 s, to over 0.15 m above
+                // her -- not the height the hands happen to rest at (the
+                // view often sits ~0.2 m over her while hanging).
+                const float rise = g_ladder_lead / scale;
+                static float low = 0.0f;
+                static DWORD low_at = 0;
+                const DWORD now_ms = GetTickCount();
+                if (!both_hands || rise < low || now_ms - low_at > 800)
+                {
+                    low = rise;
+                    low_at = now_ms;
+                }
+                if (up && (rise < 0.10f || !both_hands))
+                    up = false;
+                else if (!up && both_hands && rise > 0.15f &&
+                         rise - low > 0.15f)
+                    up = true;
+                static int logged_lateral = 0;
+                static bool logged_up = false;
+                if (lateral != logged_lateral || up != logged_up)
+                {
+                    logged_lateral = lateral;
+                    logged_up = up;
+                    static unsigned reports = 0;
+                    if (reports++ < 60)
+                        log("controls: ledge view %+.2f m along, %+.2f m up "
+                            "from Lara -> %s", along, rise,
+                            up ? "climb up" : lateral > 0 ? "shimmy right"
+                            : lateral < 0 ? "shimmy left" : "hold");
+                }
+                g_ledge_drive_lateral = up ? 0 : lateral;
+                g_ledge_drive_up = up;
+                return;
+            }
+            g_ladder_drive = true;
+            const float lead = g_ladder_lead / scale;
+            int dir = last_dir;
+            if (dir > 0 && lead < 0.08f)
+                dir = 0;
+            else if (dir < 0 && lead > -0.08f)
+                dir = 0;
+            if (dir == 0)
+            {
+                const float pulled = (virtual_z - release_z) / scale;
+                if (lead > 0.18f && (last_dir >= 0 || pulled > 0.12f ||
+                                     lead > 0.5f))
+                    dir = 1;
+                else if (lead < -0.18f && (last_dir <= 0 ||
+                                           pulled < -0.12f || lead < -0.5f))
+                    dir = -1;
+            }
+            // Hands off: only a carried lead moves her, all the way in.
+            if (hand < 0)
+                dir = g_ladder_carry_z;
+            static int logged_dir = 0;
+            if (dir != last_dir && dir == 0 && logged_dir != 0)
+                release_z = virtual_z;
+            if (dir != logged_dir)
+            {
+                logged_dir = dir;
+                static unsigned reports = 0;
+                if (reports++ < 60)
+                    log("controls: ladder view %+.2f m from Lara -> %s",
+                        lead, dir > 0 ? "climb up" : dir < 0 ? "climb down"
+                                                             : "stop");
+                if (dir != 0)
+                    last_dir = dir;
+                else
+                    last_dir = last_dir; // keep the last travel direction
+            }
+            g_ladder_key_dir = dir;
+            if (dir == 0 && last_dir != 0 && fabsf(lead) < 0.05f)
+                last_dir = 0;
         }
 
         bool weapon_is_long_gun(const char* name)
@@ -8547,12 +9771,29 @@ namespace trlvr
                     const float camera_yaw = atan2f(cam[8], -cam[9]);
                     if (std::isfinite(lara_yaw) && std::isfinite(camera_yaw) &&
                         cam[8] * cam[8] + cam[9] * cam[9] > 1.0e-4f)
-                        torso_turn = wrap_pi(camera_yaw - lara_yaw);
+                        torso_turn = wrap_pi(camera_yaw - lara_yaw +
+                            (turret_fresh() && g_turret_body_fix_on
+                                 ? g_turret_lara_dyaw : 0.0f));
                 }
                 __except(EXCEPTION_EXECUTE_HANDLER)
                 {
                     torso_turn = 0.0f;
                 }
+            }
+            // Free fall (state id 111, vtable 0x00F05B44; user
+            // 2026-12-13: "when she is free falling her body is twisted"):
+            // she lies belly down, so a turn about the world vertical
+            // through the waist twists her torso against her legs.
+            if (g_first_person_state_vtable == 0x00F05B44)
+            {
+                static bool reported = false;
+                if (!reported && fabsf(torso_turn) > 1.0e-4f)
+                {
+                    reported = true;
+                    log("first-person: free fall -- her torso is not turned "
+                        "to the view (she lies flat)");
+                }
+                torso_turn = 0.0f;
             }
             if (waist >= 0 && fabsf(torso_turn) > 1.0e-4f)
             {
@@ -8570,6 +9811,36 @@ namespace trlvr
                     if (segment_is_in_head_subtree(segments, count, seg,
                                                    waist))
                         xform[seg] = turn;
+            }
+
+            // Mounted gun: retail swings her round the gun; she is turned
+            // back here and the anchor below holds her under the (held)
+            // view. Moving her back as well put her in front of the gun at
+            // full turn (user 2026-12-13: "swivels inverted to the gun").
+            if (turret_fresh() && g_turret_body_fix_on)
+            {
+                for (int seg = 0; seg < count; ++seg)
+                    xform[seg] = xform[seg] * g_turret_body_turn;
+                static DWORD said = 0;
+                const DWORD now = GetTickCount();
+                static unsigned reports = 0;
+                if (now - said > 1000 && reports < 40 &&
+                    g_first_person_head_segment >= 0 &&
+                    g_first_person_head_segment < count)
+                {
+                    said = now;
+                    ++reports;
+                    const Mat4 n = matrix_from_floats(
+                        saved[g_first_person_head_segment]) *
+                        xform[g_first_person_head_segment];
+                    const float metre = tune_world_scale();
+                    research_log("turret body: neck %.2f m right / %.2f m forward of "
+                        "the gun pivot (before the anchor), her turn %+.1f "
+                        "deg undone",
+                        (n.m[3][0] - g_turret_pivot[0]) / metre,
+                        (n.m[3][1] - g_turret_pivot[1]) / metre,
+                        g_turret_lara_dyaw * 57.2957795f);
+                }
             }
 
             // Anchor the body under the view: Lara's walk animation moves her
@@ -8617,9 +9888,34 @@ namespace trlvr
                 {
                     ok = false;
                 }
+                // Free fall (user 2026-12-13: her body "a tad too far
+                // forward and lower"): moved back along her facing and up,
+                // by [developer] freefall_body_back / freefall_body_up in
+                // trlvr.ini (metres, read live).
+                float lift = 0.0f;
+                if (ok && g_first_person_state_vtable == 0x00F05B44)
+                {
+                    float back = 0.15f, up = 0.10f;
+                    freefall_body_offset(&back, &up);
+                    __try
+                    {
+                        const float yaw = *reinterpret_cast<const float*>(
+                            static_cast<const unsigned char*>(instance) +
+                            kOffInstanceHeading);
+                        if (std::isfinite(yaw))
+                        {
+                            const float scale = tune_world_scale();
+                            // Heading vector (sin(yaw), -cos(yaw)).
+                            shift[0] -= sinf(yaw) * back * scale;
+                            shift[1] += cosf(yaw) * back * scale;
+                            lift = up * scale;
+                        }
+                    }
+                    __except(EXCEPTION_EXECUTE_HANDLER) {}
+                }
                 if (ok)
                 {
-                    const Mat4 slide = translation(shift[0], shift[1], 0.0f);
+                    const Mat4 slide = translation(shift[0], shift[1], lift);
                     for (int seg = 0; seg < count; ++seg)
                         xform[seg] = xform[seg] * slide;
                 }
@@ -8752,10 +10048,34 @@ namespace trlvr
             soft_springs(segments, count, saved, xform, instance);
             soft_scale(segments, count, saved, xform);
             chest_box_store(count, saved, xform);
+            // Physical ladder climbing: her body is drawn at the view's
+            // height (the view leads or trails her real position).
+            if ((g_ladder_lead != 0.0f || g_ladder_offset[0] != 0.0f ||
+                 g_ladder_offset[1] != 0.0f) &&
+                std::isfinite(g_ladder_lead) &&
+                std::isfinite(g_ladder_offset[0]) &&
+                std::isfinite(g_ladder_offset[1]))
+            {
+                const Mat4 lift = translation(g_ladder_offset[0],
+                                              g_ladder_offset[1],
+                                              g_ladder_lead);
+                for (int seg = 0; seg < count; ++seg)
+                    xform[seg] = xform[seg] * lift;
+            }
+            // Mounted gun: her body stays where she mounted it.
+            // (Mounted gun: see before the anchor below.)
+
 
             // Arms, solved on the turned torso.
             bool arm_ok[2] = { false, false };
             Mat4 upper[2], forearm[2];
+            // Forearm roll (from the Anniversary port 2026-12-13; user
+            // there: "in real life the wrist doesn't turn ... it's the two
+            // bones in the forearm"): the hand's turn about the forearm,
+            // shared out along it below.
+            bool roll_ok[2] = { false, false };
+            float roll_angle[2] = { 0.0f, 0.0f };
+            float roll_axis[2][3]{}, roll_pivot[2][3]{};
             for (int hand = 0; hand < 2; ++hand)
             {
                 const int s = g_first_person_shoulder_segment[hand];
@@ -8856,6 +10176,49 @@ namespace trlvr
                     translation(-solved_e[0], -solved_e[1], -solved_e[2]) *
                     rotation_between(from2, to2) *
                     translation(solved_e[0], solved_e[1], solved_e[2]);
+                // The hand's turn about the solved forearm, measured before
+                // the stretch.
+                {
+                    float f[3];
+                    for (int k = 0; k < 3; ++k)
+                        f[k] = solved_w[k] - solved_e[k];
+                    Mat4 follow = forearm[hand];
+                    follow.m[3][0] = follow.m[3][1] = follow.m[3][2] = 0.0f;
+                    Mat4 turn = hand_delta[hand];
+                    turn.m[3][0] = turn.m[3][1] = turn.m[3][2] = 0.0f;
+                    const Mat4 x = rigid_inverse(follow) * turn;
+                    float v[3] = { -f[1], f[0], 0.0f };
+                    if (normalise3(f) > 1.0e-4f)
+                    {
+                        if (normalise3(v) < 1.0e-4f)
+                        {
+                            v[0] = 1.0f;
+                            v[1] = v[2] = 0.0f;
+                        }
+                        float vp[3];
+                        for (int k = 0; k < 3; ++k)
+                            vp[k] = v[0] * x.m[0][k] + v[1] * x.m[1][k] +
+                                    v[2] * x.m[2][k];
+                        const float along = dot3(vp, f);
+                        for (int k = 0; k < 3; ++k)
+                            vp[k] -= along * f[k];
+                        const float cr[3] = {
+                            v[1] * vp[2] - v[2] * vp[1],
+                            v[2] * vp[0] - v[0] * vp[2],
+                            v[0] * vp[1] - v[1] * vp[0] };
+                        const float angle = atan2f(dot3(cr, f), dot3(v, vp));
+                        if (std::isfinite(angle))
+                        {
+                            roll_ok[hand] = true;
+                            roll_angle[hand] = angle;
+                            for (int k = 0; k < 3; ++k)
+                            {
+                                roll_axis[hand][k] = f[k];
+                                roll_pivot[hand][k] = solved_e[k];
+                            }
+                        }
+                    }
+                }
                 if (stretch > 1.0001f)
                 {
                     upper[hand] = upper[hand] *
@@ -8898,8 +10261,44 @@ namespace trlvr
                     if (in_wrist)
                         xform[seg] = hand_delta[hand];
                     else if (arm_ok[hand])
-                        xform[seg] = xform[seg] *
-                            (in_elbow ? forearm[hand] : upper[hand]);
+                    {
+                        Mat4 m = in_elbow ? forearm[hand] : upper[hand];
+                        // Forearm roll: each forearm bone takes its share
+                        // by where it sits from the elbow (0) to the wrist
+                        // (1); the hand has all of it through hand_delta.
+                        if (in_elbow && roll_ok[hand] && seg != e && w >= 0)
+                        {
+                            float ew[3], es[3];
+                            for (int k = 0; k < 3; ++k)
+                            {
+                                ew[k] = saved[w][12 + k] - saved[e][12 + k];
+                                es[k] = saved[seg][12 + k] - saved[e][12 + k];
+                            }
+                            const float len2 = dot3(ew, ew);
+                            float share = len2 > 1.0e-6f
+                                ? dot3(es, ew) / len2 : 0.0f;
+                            share = fmaxf(0.0f, fminf(1.0f, share));
+                            if (share > 0.01f)
+                                m = m * translation(-roll_pivot[hand][0],
+                                                    -roll_pivot[hand][1],
+                                                    -roll_pivot[hand][2]) *
+                                    axis_rotation(roll_axis[hand],
+                                                  share * roll_angle[hand]) *
+                                    translation(roll_pivot[hand][0],
+                                                roll_pivot[hand][1],
+                                                roll_pivot[hand][2]);
+                            static bool share_logged[2][256]{};
+                            if (seg < 256 && !share_logged[hand][seg])
+                            {
+                                share_logged[hand][seg] = true;
+                                log("first-person: %s forearm segment %d "
+                                    "rolls %.0f%% of the hand's turn",
+                                    hand == 0 ? "left" : "right", seg,
+                                    share * 100.0f);
+                            }
+                        }
+                        xform[seg] = xform[seg] * m;
+                    }
                     break;
                 }
             arm_layout_logged = true;
@@ -12413,6 +13812,126 @@ namespace trlvr
             {
                 return "?";
             }
+        }
+
+        // Research (levers and buttons, ported from the Anniversary port
+        // 2026-12-12): every change of Lara's player state, either view,
+        // named from the PDB's state vtables, with the objects drawn
+        // within 3 m of her. Capped; for finding which state and object
+        // names a lever or button uses before wiring them.
+        const char* player_state_name(uintptr_t vtable)
+        {
+            static const struct { uintptr_t vtable; const char* name; }
+                kStates[] = {
+                { 0x00F06504u, "GrappleYankState" },
+                { 0x00F06518u, "GrapplePullState" },
+                { 0x00F065B8u, "BasePlayerState" },
+                { 0x00F068CCu, "VehicleState" },
+                { 0x00F0692Cu, "SkyDiveFreeFallState" },
+                { 0x00F06940u, "SkyDiveParachuteState" },
+                { 0x00F06954u, "SkyDiveParachuteFailedState" },
+                { 0x00F06968u, "SkyDiveLandingState" },
+                { 0x00F06A6Cu, "InteractState" },
+                { 0x00F06A80u, "SwimInteractState" },
+                { 0x00F06A94u, "DoorPlayerState" },
+                { 0x00F06AA8u, "TurretState" },
+                { 0x00F06ABCu, "MoveState" },
+                { 0x00F06B28u, "LookAroundState" },
+                { 0x00F06B3Cu, "JumpState" },
+                { 0x00F06B50u, "FallState" },
+                { 0x00F06B64u, "SlopeSlideState" },
+                { 0x00F06B78u, "WallSlideState" },
+                { 0x00F06B8Cu, "DeCompressionState" },
+                { 0x00F06BA0u, "UseGearState" },
+                { 0x00F06BB4u, "PullSwitchState" },
+                { 0x00F06BC8u, "RotateSwitchState" },
+                { 0x00F06BDCu, "PickupObjectState" },
+                { 0x00F06BF0u, "PuppetShowState" },
+                { 0x00F06C04u, "MoveToPositionState" },
+                { 0x00F06C18u, "HitReactionState" },
+                { 0x00F06C2Cu, "GetupState" },
+                { 0x00F06C40u, "SplatState" },
+                { 0x00F06C54u, "GrabbedState" },
+                { 0x00F06C68u, "DeathState" },
+                { 0x00F06C7Cu, "SwimTreadState" },
+                { 0x00F06C90u, "SwimDiveInState" },
+                { 0x00F06CA4u, "SwimClimbOutState" },
+                { 0x00F06CB8u, "SwimSplashDownState" },
+                { 0x00F06CCCu, "SwimState" },
+                { 0x00F06CE0u, "MantleState" },
+                { 0x00F06CF4u, "CrouchState" },
+                { 0x00F06D08u, "DodgeJumpState" },
+                { 0x00F06D1Cu, "DodgeRollState" },
+                { 0x00F06D30u, "RollState" },
+                { 0x00F06D44u, "SlideState" },
+                { 0x00F06D58u, "WallHangState" },
+                { 0x00F06D6Cu, "CombatMoveState" },
+                { 0x00F06D80u, "VehicleMountState" },
+                { 0x00F06D94u, "VehicleDismountState" },
+                { 0x00F06DA8u, "AccurateAimState" },
+                { 0x00F06DBCu, "MeleeState" },
+                { 0x00F06DD0u, "CombatImmobileState" },
+                { 0x00F06DE4u, "IdleState" },
+                { 0x00F06DF8u, "IdleTurnState" },
+                { 0x00F06E0Cu, "MoveTurnState" },
+                { 0x00F06E20u, "CompressionState" },
+                { 0x00F06E34u, "SkiSlopeSlideState" },
+                { 0x00F06E48u, "GrappleIdleState" },
+                { 0x00F06E5Cu, "CombatIdleState" },
+                { 0x00F06E70u, "CrawlState" },
+                { 0x00F06E84u, "ThrownState" },
+                { 0x00F06E98u, "SlideLandState" },
+            };
+            for (const auto& s : kStates)
+                if (s.vtable == vtable)
+                    return s.name;
+            return "?";
+        }
+
+        void player_state_research(void* lara, const TraversalProbe& probe)
+        {
+            static uintptr_t last_vtable = 0;
+            static int last_id = -2;
+            static unsigned reports = 0;
+            if (!lara || (probe.state_vtable == last_vtable &&
+                          probe.state_id == last_id) || reports >= 3000)
+                return;
+            last_vtable = probe.state_vtable;
+            last_id = probe.state_id;
+            ++reports;
+            char near_list[512];
+            int used = 0;
+            near_list[0] = 0;
+            __try
+            {
+                const float* me = reinterpret_cast<const float*>(
+                    static_cast<const unsigned char*>(lara) + 0x10);
+                const float metre = tune_world_scale();
+                for (int i = 0; i < g_instance_cost_count &&
+                                used < (int)sizeof(near_list) - 48; ++i)
+                {
+                    const void* other = g_instance_costs[i].instance;
+                    if (other == lara)
+                        continue;
+                    const float* p = reinterpret_cast<const float*>(
+                        static_cast<const unsigned char*>(other) + 0x10);
+                    const float dx = p[0] - me[0], dy = p[1] - me[1],
+                                dz = p[2] - me[2];
+                    const float d = sqrtf(dx * dx + dy * dy + dz * dz) /
+                                    metre;
+                    if (d <= 3.0f)
+                        used += snprintf(near_list + used,
+                                         sizeof(near_list) - used,
+                                         " %s@%p(%.1fm)",
+                                         instance_name(other), other, d);
+                }
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER) {}
+            log("research: player state %s (id %d) vtable %08X%s, near:%s",
+                player_state_name(probe.state_vtable), probe.state_id,
+                static_cast<unsigned>(probe.state_vtable),
+                camera_first_person_active() ? " [first person]" : "",
+                near_list[0] ? near_list : " nothing drawn");
         }
 
         void __cdecl detour_draw_instance_body(void* instance, int a2, float a3, int a4, int a5, void* model, float a7, void* colour, void* transform);
@@ -16049,6 +17568,24 @@ namespace trlvr
                 PouchModel& p = g_pouch_models[item];
                 if (p.disabled)
                     continue;
+                // A custom model beside the game (trlvr_models, 2026-12-12,
+                // from the Anniversary port) replaces the game's own item:
+                // vr_submit draws it.
+                static int custom[2] = { -1, -1 };
+                if (custom[item] < 0)
+                {
+                    wchar_t path[MAX_PATH]{};
+                    swprintf_s(path, L"%strlvr_models\\%s", exe_dir(),
+                               item == 0 ? L"grenade.travrmesh"
+                                         : L"medipack.travrmesh");
+                    custom[item] = GetFileAttributesW(path) !=
+                                   INVALID_FILE_ATTRIBUTES ? 1 : 0;
+                    if (custom[item])
+                        log("pouch models: %s uses its custom model, not the "
+                            "game's", kPouchItemName[item]);
+                }
+                if (custom[item])
+                    continue;
                 int count = 0;
                 unsigned char* inst = static_cast<unsigned char*>(
                     pouch_inventory_instance(item, &count));
@@ -16545,6 +18082,2255 @@ namespace trlvr
                 carry_restore(&carry);
         }
 
+        // From the Anniversary port.
+        void* instance_model_of(unsigned char* inst, void* model)
+        {
+            if (model)
+                return model;
+            unsigned char* object = *reinterpret_cast<unsigned char**>(
+                inst + kOffInstanceObject);
+            if (!object)
+                return nullptr;
+            void** models = *reinterpret_cast<void***>(
+                object + kOffObjectModelList);
+            const int nmodels = *reinterpret_cast<short*>(
+                object + kOffObjectNumModels);
+            int index = *reinterpret_cast<signed char*>(
+                inst + kOffCurrentRenderModel);
+            if (index < 0 || index >= nmodels)
+                index = *reinterpret_cast<signed char*>(
+                    inst + kOffCurrentBaseModel);
+            if (!models || index < 0 || index >= nmodels)
+                return nullptr;
+            return models[index];
+        }
+
+        // Interactable debug (user 2026-12-13: "draw a debug collision box
+        // so I can see where you are thinking it is"). [developer]
+        // interact_debug in trlvr.ini (default 0; set 1 to show): every object
+        // whose name has lever / switch / button within 5 m is drawn as its
+        // segments' boxes -- green = the lever arm, yellow = its other
+        // segments, cyan = a button, grey = a name the mod does not use --
+        // and the lever's grab zone as a red cube (green while gripped).
+        struct InteractDebug
+        {
+            static constexpr int kMax = 600;
+            float seg[kMax][6];
+            unsigned colour[kMax];
+            int count = 0;
+            unsigned frame = 0xFFFFFFFFu;
+        };
+        InteractDebug g_interact_debug;
+
+        bool interact_debug_enabled()
+        {
+            static bool cached = false;
+            static DWORD read_at = 0;
+            const DWORD now = GetTickCount();
+            if (read_at && now - read_at < 1000)
+                return cached;
+            read_at = now;
+            wchar_t path[MAX_PATH]{};
+            swprintf_s(path, L"%strlvr.ini", exe_dir());
+            cached = GetPrivateProfileIntW(L"developer", L"interact_debug", 0,
+                                           path) != 0;
+            return cached;
+        }
+
+        void interact_debug_line(const float* a, const float* b,
+                                 unsigned colour)
+        {
+            InteractDebug& d = g_interact_debug;
+            if (d.frame != g_present_count)
+            {
+                d.frame = g_present_count;
+                d.count = 0;
+            }
+            if (d.count >= InteractDebug::kMax)
+                return;
+            memcpy(&d.seg[d.count][0], a, sizeof(float) * 3);
+            memcpy(&d.seg[d.count][3], b, sizeof(float) * 3);
+            d.colour[d.count++] = colour;
+        }
+
+        // A local box under a world matrix (rows may carry scale).
+        void interact_debug_box(const Mat4& w, const float* lo,
+                                const float* hi, unsigned colour)
+        {
+            float c[8][3];
+            for (int i = 0; i < 8; ++i)
+            {
+                const float l[3] = { (i & 1) ? hi[0] : lo[0],
+                                     (i & 2) ? hi[1] : lo[1],
+                                     (i & 4) ? hi[2] : lo[2] };
+                for (int k = 0; k < 3; ++k)
+                    c[i][k] = w.m[3][k] + l[0] * w.m[0][k] +
+                              l[1] * w.m[1][k] + l[2] * w.m[2][k];
+            }
+            for (int i = 0; i < 8; ++i)
+                for (int bit = 1; bit < 8; bit <<= 1)
+                    if (!(i & bit))
+                        interact_debug_line(c[i], c[i | bit], colour);
+        }
+
+        void interact_debug_note(void* instance, void* model)
+        {
+            if (!g_first_person_instance || !interact_debug_enabled())
+                return;
+            const char* name = instance_name(instance);
+            const bool lever = strstr(name, "lever") ||
+                               strstr(name, "generatorswitch") ||
+                               strstr(name, "trapswitch");
+            const bool button = strstr(name, "fireswitch") ||
+                                strstr(name, "button");
+            if (!lever && !button && !strstr(name, "switch") &&
+                !strstr(name, "forklift"))
+                return;
+            __try
+            {
+                unsigned char* inst = static_cast<unsigned char*>(instance);
+                float* mats = *reinterpret_cast<float**>(
+                    inst + kOffInstanceMatrices);
+                void* m = instance_model_of(inst, model);
+                if (!mats || !m)
+                    return;
+                const int count = *reinterpret_cast<int*>(
+                    static_cast<unsigned char*>(m) + kOffModelNumSegments);
+                const ModelSegment* segs = *reinterpret_cast<ModelSegment**>(
+                    static_cast<unsigned char*>(m) + kOffModelSegments);
+                if (!segs || count <= 0 || count > 48)
+                    return;
+                const float metre = tune_world_scale();
+                const float* me = reinterpret_cast<const float*>(
+                    static_cast<unsigned char*>(g_first_person_instance) +
+                    0x10);
+                float d2 = 0.0f;
+                for (int k = 0; k < 3; ++k)
+                    d2 += (mats[12 + k] - me[k]) * (mats[12 + k] - me[k]);
+                if (d2 > 25.0f * metre * metre)
+                    return;
+                int arm = -1;
+                if (lever && count > 1)
+                    for (int s = 0; s < count; ++s)
+                        if (std::isfinite(mats[s * 16 + 14]) &&
+                            (arm < 0 ||
+                             mats[s * 16 + 14] > mats[arm * 16 + 14]))
+                            arm = s;
+                static unsigned reports = 0;
+                static void* last = nullptr;
+                if (instance != last && reports < 24)
+                {
+                    last = instance;
+                    ++reports;
+                    log("interact debug: %s (%d segment%s, %s)", name, count,
+                        count == 1 ? "" : "s",
+                        lever ? (count > 1 ? "lever" : "lever name, but one "
+                                 "segment: not grabbable")
+                        : button ? "button" : "not used by the mod");
+                }
+                for (int s = 0; s < count; ++s)
+                {
+                    const unsigned colour = button ? 0xFF40E0FFu
+                        : !lever ? 0xFF909090u
+                        : s == arm ? 0xFF40FF40u : 0xFFFFE040u;
+                    interact_debug_box(matrix_from_floats(mats + s * 16),
+                                       segs[s].minimum, segs[s].maximum,
+                                       colour);
+                }
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER) {}
+        }
+
+        // Physical lever (Anniversary port 2026-12-11; Legend 2026-12-13,
+        // user: the Kazakhstan lever animates, so grab and pull it as in
+        // Anniversary). Anniversary: sw_pu_switchoneway, base + arm, pulled
+        // in its interact state. Legend: names with "lever" or
+        // "generatorswitch"; its interact state is assumed to be the
+        // button's (id 49, 0x00F05C1C) until a pull is logged. Here a
+        // hand grips the arm's handle (its mesh box end, 80% out from the
+        // pivot) and the arm turns about a horizontal hinge to follow the
+        // hand; her hand is drawn locked to the handle. Pulled 40 deg toward
+        // her, one interact press is sent so retail runs the switch; the arm
+        // is then kept at least as far over as the hand left it until
+        // retail's own pull passes it.
+        struct LeverTrack
+        {
+            void* instance = nullptr;
+            DWORD seen = 0;
+            int arm = -1;
+            float hl[3]{};            // handle, arm-local
+            float pivot[3]{};
+            float hinge[3]{};
+            bool hinge_valid = false;
+            float rest_dir[3]{};
+            bool rest_valid = false;
+            float retail_angle = 0.0f;
+            float drawn_angle = 0.0f;
+            Mat4 arm_drawn = Mat4::identity();
+            float handle[3]{};
+            int hand = -1;
+            float angle = 0.0f;       // gripped: angle from rest
+            float hand_angle0 = 0.0f, angle0 = 0.0f;
+            Mat4 grab_rel = Mat4::identity();
+            bool pulled = false;
+            bool holding_after = false;
+            float hold_angle = 0.0f;
+            DWORD hold_since = 0;
+            bool saw_pull_state = false;
+            DWORD skipped_at = 0;     // retail's pull animation cut short
+            DWORD pulse_at = 0;
+            DWORD pulse_due = 0;      // locked at the end; fires then
+            bool used = false;        // already activated: not grabbable
+            float base[3]{};          // segment 0 position (identity)
+            DWORD cooldown_until = 0;
+            bool zone[2] = { false, false };
+            bool grip_was[2] = { false, false };
+            // Restore after the draw.
+            float* saved_mats = nullptr;
+            int saved_count = 0;
+            float saved[16][16];
+            int saved_index[16];
+        };
+        LeverTrack g_lever;
+        const uintptr_t kLeverPullState = 0x00F05C1C;
+
+        // Levers already activated (user 2026-12-13: after the cutscene the
+        // lever, now down, could be grabbed and pulled again). Matched by
+        // instance and where its base stands.
+        struct LeverUsed
+        {
+            void* instance = nullptr;
+            float base[3]{};
+        };
+        LeverUsed g_lever_used[16];
+        int g_lever_used_next = 0;
+
+        bool lever_was_used(void* instance, const float* base)
+        {
+            const float tolerance = 0.05f * tune_world_scale();
+            for (const LeverUsed& u : g_lever_used)
+            {
+                if (u.instance != instance)
+                    continue;
+                float d2 = 0.0f;
+                for (int k = 0; k < 3; ++k)
+                    d2 += (u.base[k] - base[k]) * (u.base[k] - base[k]);
+                if (d2 <= tolerance * tolerance)
+                    return true;
+            }
+            return false;
+        }
+
+        void lever_mark_used()
+        {
+            g_lever.used = true;
+            if (lever_was_used(g_lever.instance, g_lever.base))
+                return;
+            LeverUsed& u = g_lever_used[g_lever_used_next];
+            g_lever_used_next = (g_lever_used_next + 1) % 16;
+            u.instance = g_lever.instance;
+            memcpy(u.base, g_lever.base, sizeof(u.base));
+        }
+
+        // Skip retail's canned pull / press (user 2026-12-13: "after the
+        // pull we still go into the real animation"). As in the Anniversary
+        // port: the interact state's MessageHandler (vtable slot 1,
+        // 0x0055A750) on the animation-done message (0x08000001) sends its
+        // target (Legend: state+0x3C) completion 0x800078 and returns Lara
+        // to standing (state 0x23). Sent on the state's first frame, so the
+        // switch acts at once.
+        bool lever_skip_retail_pull()
+        {
+            __try
+            {
+                unsigned char* player =
+                    *reinterpret_cast<unsigned char**>(0x0111713C);
+                if (!player)
+                    return false;
+                unsigned char* state =
+                    *reinterpret_cast<unsigned char**>(player - 0x70 + 4);
+                if (!state || *reinterpret_cast<uintptr_t*>(state) !=
+                                  kLeverPullState ||
+                    !*reinterpret_cast<void**>(state + 0x3C))
+                    return false;
+                typedef int(__thiscall* PFN_StateMessage)(void*, void*,
+                                                          int*);
+                const PFN_StateMessage handler =
+                    reinterpret_cast<PFN_StateMessage>(
+                        reinterpret_cast<void**>(kLeverPullState)[1]);
+                int message[8] = { 0x08000001, 0, 0, 0, 0, 0, 0, 0 };
+                handler(state, nullptr, message);
+                return true;
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        // Signed angle of `dir` from the rest direction about the hinge.
+        float lever_angle_of(const float* dir)
+        {
+            float a[3], d[3];
+            const float ar = dot3(g_lever.rest_dir, g_lever.hinge);
+            const float dr = dot3(dir, g_lever.hinge);
+            for (int k = 0; k < 3; ++k)
+            {
+                a[k] = g_lever.rest_dir[k] - g_lever.hinge[k] * ar;
+                d[k] = dir[k] - g_lever.hinge[k] * dr;
+            }
+            const float c[3] = {
+                a[1] * d[2] - a[2] * d[1],
+                a[2] * d[0] - a[0] * d[2],
+                a[0] * d[1] - a[1] * d[0] };
+            return atan2f(dot3(c, g_lever.hinge), dot3(a, d));
+        }
+
+        Mat4 rotation_about_point(const float* axis, float angle,
+                                  const float* point)
+        {
+            Mat4 r = Mat4::identity();
+            for (int row = 0; row < 3; ++row)
+            {
+                float e[3] = { 0.0f, 0.0f, 0.0f };
+                e[row] = 1.0f;
+                rotate_about(axis, angle, e, r.m[row]);
+            }
+            return translation(-point[0], -point[1], -point[2]) * r *
+                   translation(point[0], point[1], point[2]);
+        }
+
+        void lever_restore()
+        {
+            if (!g_lever.saved_mats)
+                return;
+            __try
+            {
+                for (int i = 0; i < g_lever.saved_count; ++i)
+                    memcpy(g_lever.saved_mats + g_lever.saved_index[i] * 16,
+                           g_lever.saved[i], sizeof(g_lever.saved[i]));
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER) {}
+            g_lever.saved_mats = nullptr;
+            g_lever.saved_count = 0;
+        }
+
+        void lever_note_draw(void* instance, void* model)
+        {
+            g_lever.saved_mats = nullptr;
+            g_lever.saved_count = 0;
+            if (!config().gesture_controls)
+                return;
+            const char* name = instance_name(instance);
+            // Legend 2026-12-13: is_ag_trapswitch is the Kazakhstan lever
+            // (2 segments; retail pulls it in state 49, like a button).
+            if (!strstr(name, "lever") && !strstr(name, "generatorswitch") &&
+                !strstr(name, "trapswitch"))
+                return;
+            __try
+            {
+                unsigned char* inst = static_cast<unsigned char*>(instance);
+                float* mats = *reinterpret_cast<float**>(
+                    inst + kOffInstanceMatrices);
+                void* m = instance_model_of(inst, model);
+                if (!mats || !m)
+                    return;
+                const int count = *reinterpret_cast<int*>(
+                    static_cast<unsigned char*>(m) + kOffModelNumSegments);
+                const ModelSegment* segs = *reinterpret_cast<ModelSegment**>(
+                    static_cast<unsigned char*>(m) + kOffModelSegments);
+                if (!segs || count <= 1 || count > 16)
+                    return;
+                // The arm: the segment with the highest joint.
+                int arm = -1;
+                for (int s = 0; s < count; ++s)
+                    if (std::isfinite(mats[s * 16 + 14]) &&
+                        (arm < 0 || mats[s * 16 + 14] > mats[arm * 16 + 14]))
+                        arm = s;
+                if (arm < 0)
+                    return;
+                const float* me = reinterpret_cast<const float*>(
+                    static_cast<unsigned char*>(g_first_person_instance) +
+                    0x10);
+                const Mat4 w = matrix_from_floats(mats + arm * 16);
+                const float metre = tune_world_scale();
+                // Nearest lever wins (the gripped one stays).
+                const DWORD now = GetTickCount();
+                if (g_lever.instance && g_lever.instance != instance &&
+                    now - g_lever.seen < 200)
+                {
+                    if (g_lever.hand >= 0 || g_lever.holding_after)
+                        return;
+                    float d0 = 0.0f, d1 = 0.0f;
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        d0 += (g_lever.pivot[k] - me[k]) *
+                              (g_lever.pivot[k] - me[k]);
+                        d1 += (w.m[3][k] - me[k]) * (w.m[3][k] - me[k]);
+                    }
+                    if (d1 >= d0)
+                        return;
+                }
+                if (g_lever.instance != instance)
+                {
+                    static unsigned seg_reports = 0;
+                    for (int s = 0; s < count && seg_reports < 48;
+                         ++s, ++seg_reports)
+                        research_log("lever: %s segment %d parent %d joint z %.0f box "
+                            "(%.2f %.2f %.2f)..(%.2f %.2f %.2f) m", name, s,
+                            segs[s].parent, mats[s * 16 + 14],
+                            segs[s].minimum[0] / metre,
+                            segs[s].minimum[1] / metre,
+                            segs[s].minimum[2] / metre,
+                            segs[s].maximum[0] / metre,
+                            segs[s].maximum[1] / metre,
+                            segs[s].maximum[2] / metre);
+                    g_lever = LeverTrack{};
+                    for (int k = 0; k < 3; ++k)
+                        g_lever.base[k] = mats[12 + k];
+                    g_lever.used = lever_was_used(instance, g_lever.base);
+                    if (g_lever.used)
+                        log("lever: %s was already activated -- not "
+                            "grabbable", name);
+                    g_lever.instance = instance;
+                    g_lever.arm = arm;
+                    const float* mn = segs[arm].minimum;
+                    const float* mx = segs[arm].maximum;
+                    int k_long = 0;
+                    for (int k = 1; k < 3; ++k)
+                        if (mx[k] - mn[k] > mx[k_long] - mn[k_long])
+                            k_long = k;
+                    for (int k = 0; k < 3; ++k)
+                        g_lever.hl[k] = 0.5f * (mn[k] + mx[k]);
+                    const float tip = fabsf(mx[k_long]) > fabsf(mn[k_long])
+                        ? mx[k_long] : mn[k_long];
+                    g_lever.hl[k_long] += 0.8f * (tip - g_lever.hl[k_long]);
+                    static unsigned reports = 0;
+                    if (reports++ < 12)
+                        log("lever: %s at %p, arm segment %d of %d, box "
+                            "(%.2f %.2f %.2f)..(%.2f %.2f %.2f) m, handle "
+                            "(%+.2f %+.2f %+.2f) m along axis %c", name,
+                            instance, arm, count, mn[0] / metre,
+                            mn[1] / metre, mn[2] / metre, mx[0] / metre,
+                            mx[1] / metre, mx[2] / metre,
+                            g_lever.hl[0] / metre, g_lever.hl[1] / metre,
+                            g_lever.hl[2] / metre, "xyz"[k_long]);
+                }
+                g_lever.seen = now;
+                for (int k = 0; k < 3; ++k)
+                    g_lever.pivot[k] = w.m[3][k];
+                float dir[3];
+                for (int k = 0; k < 3; ++k)
+                    dir[k] = g_lever.hl[0] * w.m[0][k] +
+                             g_lever.hl[1] * w.m[1][k] +
+                             g_lever.hl[2] * w.m[2][k];
+                if (normalise3(dir) < 1.0e-4f)
+                    return;
+                const bool pull_state =
+                    g_first_person_state_vtable == kLeverPullState;
+                if (!g_lever.hinge_valid)
+                {
+                    // Horizontal hinge across the arm's lean (or across the
+                    // line to Lara when the arm stands upright), turned so
+                    // a positive angle brings the handle toward her.
+                    float lean[3] = { dir[0], dir[1], 0.0f };
+                    float hinge[3] = { 0.0f, 0.0f, 0.0f };
+                    const char* hinge_from = "the arm's lean";
+                    if (sqrtf(lean[0] * lean[0] + lean[1] * lean[1]) < 0.15f)
+                    {
+                        // Upright arm (Legend is_ag_trapswitch, user
+                        // 2026-12-13: the line to Lara pulled 45 deg off).
+                        // The widest side was 90 deg off (user 2026-12-13:
+                        // "the pivot needs to be clockwise 1 more face"): a
+                        // flat arm swings in its own plane, so the hinge is
+                        // its thinnest horizontal local axis, when clearly
+                        // thinner than the other.
+                        float best = 1.0e30f, other = 1.0e30f;
+                        int best_k = -1;
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            float axis[3] = { w.m[k][0], w.m[k][1],
+                                              w.m[k][2] };
+                            const float scale = normalise3(axis);
+                            if (scale < 1.0e-6f || fabsf(axis[2]) > 0.7f)
+                                continue;
+                            const float width = scale *
+                                (segs[arm].maximum[k] - segs[arm].minimum[k]);
+                            if (width < best)
+                            {
+                                other = best;
+                                best = width;
+                                best_k = k;
+                            }
+                            else if (width < other)
+                                other = width;
+                        }
+                        if (best_k >= 0 && 1.3f * best < other)
+                        {
+                            hinge[0] = w.m[best_k][0];
+                            hinge[1] = w.m[best_k][1];
+                            hinge_from = "the arm's thinnest side";
+                        }
+                        else
+                        {
+                            lean[0] = g_lever.pivot[0] - me[0];
+                            lean[1] = g_lever.pivot[1] - me[1];
+                            hinge_from = "the line to Lara";
+                        }
+                    }
+                    if (hinge[0] == 0.0f && hinge[1] == 0.0f)
+                    {
+                        hinge[0] = -lean[1];
+                        hinge[1] = lean[0];
+                    }
+                    if (normalise3(hinge) < 1.0e-4f)
+                        return;
+                    float turned[3];
+                    rotate_about(hinge, 0.2f, dir, turned);
+                    const float before =
+                        powf(g_lever.pivot[0] + dir[0] * metre - me[0], 2) +
+                        powf(g_lever.pivot[1] + dir[1] * metre - me[1], 2);
+                    const float after =
+                        powf(g_lever.pivot[0] + turned[0] * metre - me[0], 2) +
+                        powf(g_lever.pivot[1] + turned[1] * metre - me[1], 2);
+                    if (after > before)
+                        for (int k = 0; k < 3; ++k)
+                            hinge[k] = -hinge[k];
+                    memcpy(g_lever.hinge, hinge, sizeof(hinge));
+                    g_lever.hinge_valid = true;
+                    log("lever: hinge (%+.2f %+.2f %+.2f) from %s, arm "
+                        "direction (%+.2f %+.2f %+.2f)", hinge[0], hinge[1],
+                        hinge[2], hinge_from, dir[0], dir[1], dir[2]);
+                }
+                if (!g_lever.rest_valid ||
+                    (g_lever.hand < 0 && !g_lever.holding_after &&
+                     !pull_state))
+                {
+                    memcpy(g_lever.rest_dir, dir, sizeof(dir));
+                    g_lever.rest_valid = true;
+                }
+                g_lever.retail_angle = lever_angle_of(dir);
+                float want = g_lever.retail_angle;
+                if (g_lever.hand >= 0)
+                    want = g_lever.angle;
+                else if (g_lever.holding_after)
+                    want = fmaxf(g_lever.hold_angle, g_lever.retail_angle);
+                g_lever.drawn_angle = want;
+                const float extra = want - g_lever.retail_angle;
+                Mat4 turn = Mat4::identity();
+                if (fabsf(extra) > 1.0e-3f && camera_first_person_active())
+                {
+                    turn = rotation_about_point(g_lever.hinge, extra,
+                                                g_lever.pivot);
+                    // The arm and everything under it.
+                    for (int s = 0; s < count; ++s)
+                    {
+                        bool under = false;
+                        for (int p = s, guard = 0; p >= 0 && p < count &&
+                             guard < 16; p = segs[p].parent, ++guard)
+                            if (p == arm)
+                            {
+                                under = true;
+                                break;
+                            }
+                        if (!under || g_lever.saved_count >= 16)
+                            continue;
+                        const int i = g_lever.saved_count++;
+                        g_lever.saved_index[i] = s;
+                        memcpy(g_lever.saved[i], mats + s * 16,
+                               sizeof(g_lever.saved[i]));
+                        const Mat4 moved =
+                            matrix_from_floats(mats + s * 16) * turn;
+                        memcpy(mats + s * 16, &moved.m[0][0],
+                               sizeof(moved.m));
+                    }
+                    g_lever.saved_mats = mats;
+                }
+                g_lever.arm_drawn = w * turn;
+                for (int k = 0; k < 3; ++k)
+                    g_lever.handle[k] = g_lever.arm_drawn.m[3][k] +
+                        g_lever.hl[0] * g_lever.arm_drawn.m[0][k] +
+                        g_lever.hl[1] * g_lever.arm_drawn.m[1][k] +
+                        g_lever.hl[2] * g_lever.arm_drawn.m[2][k];
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER)
+            {
+                lever_restore();
+            }
+        }
+
+        bool lever_fresh()
+        {
+            return g_first_person_active && g_lever.instance &&
+                   g_lever.hinge_valid && g_lever.rest_valid &&
+                   GetTickCount() - g_lever.seen < 250;
+        }
+
+        void lever_update()
+        {
+            const DWORD now = GetTickCount();
+            const bool fresh = lever_fresh();
+            const float metre = tune_world_scale();
+            const bool pull_state =
+                g_first_person_state_vtable == kLeverPullState;
+            if (g_lever.holding_after)
+            {
+                if (pull_state)
+                    g_lever.saw_pull_state = true;
+                if (pull_state && !g_lever.skipped_at &&
+                    camera_first_person_active())
+                {
+                    if (lever_skip_retail_pull())
+                    {
+                        g_lever.skipped_at = now ? now : 1;
+                        log("lever: retail pull animation skipped -- switch "
+                            "told it is done");
+                    }
+                }
+                // Skipped: hold the arm until retail's own lever has swung
+                // as far (its switch animation runs on), at most 2.5 s.
+                const bool skip_done = g_lever.skipped_at &&
+                    (g_lever.retail_angle >= g_lever.hold_angle - 0.05f ||
+                     now - g_lever.skipped_at > 2500);
+                if (skip_done ||
+                    (!g_lever.skipped_at && g_lever.saw_pull_state &&
+                     !pull_state) ||
+                    now - g_lever.hold_since > 6000 || !fresh)
+                {
+                    g_lever.holding_after = false;
+                    log("lever: retail pull %s -- arm back to retail",
+                        g_lever.saw_pull_state ? "finished"
+                                               : "never started");
+                }
+            }
+            if (g_lever.pulse_due && (int)(now - g_lever.pulse_due) >= 0)
+            {
+                g_lever.pulse_due = 0;
+                g_lever.pulse_at = now ? now : 1;
+                lever_mark_used();
+                log("lever: interact sent (now used: not grabbable again)");
+            }
+            for (int hand = 0; hand < 2; ++hand)
+            {
+                const bool left = hand == 0;
+                Mat4 world;
+                const bool grip = vr_input_grip_held(left);
+                g_recoil_bypass = true;
+                const bool posed = fresh &&
+                    first_person_controller_world_pose(left, &world);
+                g_recoil_bypass = false;
+                if (!posed)
+                {
+                    g_lever.zone[hand] = false;
+                    g_lever.grip_was[hand] = grip;
+                    if (g_lever.hand == hand)
+                        g_lever.hand = -1;
+                    continue;
+                }
+                float d2 = 0.0f;
+                for (int k = 0; k < 3; ++k)
+                    d2 += (world.m[3][k] - g_lever.handle[k]) *
+                          (world.m[3][k] - g_lever.handle[k]);
+                const float distance = sqrtf(d2) / metre;
+                const bool in_zone = !g_lever.used && distance <= 0.15f;
+                if (in_zone && !g_lever.zone[hand] && g_lever.hand < 0)
+                    vr_input_handhold_haptic(left);
+                float to_hand[3];
+                for (int k = 0; k < 3; ++k)
+                    to_hand[k] = world.m[3][k] - g_lever.pivot[k];
+                const bool hand_dir_ok = normalise3(to_hand) > 1.0e-3f;
+                if (g_lever.hand == hand)
+                {
+                    if (!grip)
+                    {
+                        g_lever.hand = -1;
+                        log("lever: %s hand let go at %.0f deg%s",
+                            left ? "left" : "right",
+                            g_lever.angle * 57.2957795f,
+                            g_lever.pulled ? "" : " (not pulled)");
+                    }
+                    else if (hand_dir_ok)
+                    {
+                        const float a = g_lever.angle0 +
+                            wrap_pi(lever_angle_of(to_hand) -
+                                    g_lever.hand_angle0);
+                        g_lever.angle = fmaxf(-0.05f, fminf(1.4f, a));
+                        // Pulled: locked at the end (no swinging back).
+                        if (g_lever.pulled)
+                            g_lever.angle = fmaxf(g_lever.angle,
+                                                  g_lever.hold_angle);
+                        if (!g_lever.pulled && g_lever.angle >= 0.7f &&
+                            now >= g_lever.cooldown_until && !pull_state)
+                        {
+                            g_lever.pulled = true;
+                            // User 2026-12-13: half a second locked in
+                            // position before it activates.
+                            g_lever.pulse_due = (now + 500) ? now + 500 : 1;
+                            g_lever.cooldown_until = now + 3000;
+                            g_lever.holding_after = true;
+                            g_lever.saw_pull_state = false;
+                            g_lever.skipped_at = 0;
+                            g_lever.hold_since = now;
+                            vr_input_weapon_haptic(left, 0.7f);
+                            log("lever: pulled to %.0f deg by the %s hand "
+                                "-- locked, interact in 0.5 s",
+                                g_lever.angle * 57.2957795f,
+                                left ? "left" : "right");
+                        }
+                        if (g_lever.holding_after)
+                            g_lever.hold_angle =
+                                fmaxf(g_lever.hold_angle, g_lever.angle);
+                    }
+                }
+                else if (g_lever.hand < 0 && grip &&
+                         !g_lever.grip_was[hand] && in_zone && hand_dir_ok)
+                {
+                    g_lever.hand = hand;
+                    g_lever.pulled = false;
+                    g_lever.angle0 = g_lever.drawn_angle;
+                    g_lever.angle = g_lever.drawn_angle;
+                    g_lever.hand_angle0 = lever_angle_of(to_hand);
+                    g_lever.grab_rel = world *
+                                       rigid_inverse(g_lever.arm_drawn);
+                    vr_input_handhold_haptic(left);
+                    log("lever: %s hand gripped the handle (%.2f m away, "
+                        "arm at %.0f deg)", left ? "left" : "right",
+                        distance, g_lever.angle0 * 57.2957795f);
+                }
+                g_lever.zone[hand] = in_zone;
+                g_lever.grip_was[hand] = grip;
+            }
+        }
+
+        // Forklift sticks (user 2026-12-13: "our hands aren't fixed to the
+        // joysticks, I expect it to be more like the levers"). The two
+        // stick segments of v_forklift are the ones nearest Lara's animated
+        // hands on them (the bike bar zones); each swings about the line
+        // between the two stick pivots, following the gripping hand (as the
+        // lever does), springs back when let go, and her hand is drawn
+        // locked to it. Its tilt, +-0.45 rad, is that stick's -1..1.
+        struct ForkliftStick
+        {
+            int seg = -1;
+            float handle_local[3]{};   // her hand on it, segment-local
+            float pivot[3]{};
+            float angle = 0.0f;        // drawn tilt, + = forward
+            float grab_angle = 0.0f;
+            bool grab_valid = false;
+            Mat4 rot = Mat4::identity();
+            // User 2026-12-13: the hand slid off -- retail animates the
+            // sticks itself. The stick is drawn at its rest pose under its
+            // parent (taken at the search, before any input) and tilted;
+            // her hand is locked to that drawn stick.
+            int parent = -1;
+            Mat4 rest_rel = Mat4::identity();   // stick * inv(parent)
+            Mat4 hand_rel = Mat4::identity();   // her hand * inv(stick)
+            Mat4 drawn = Mat4::identity();
+        };
+        struct ForkliftSticks
+        {
+            void* instance = nullptr;
+            DWORD seen = 0;
+            bool searched = false;
+            ForkliftStick stick[2];
+            float axis[3]{};           // hinge: + tilts up toward forward
+            float fwd[3]{};
+            float* saved_mats = nullptr;
+            int saved_count = 0;
+            float saved[16][16];
+            int saved_index[16];
+        };
+        ForkliftSticks g_fork;
+        const float kForkliftStickMax = 0.35f;   // 20 deg = full
+
+        bool forklift_stick_fresh(int hand)
+        {
+            return g_bike.riding && g_bike.forklift && g_fork.instance &&
+                   g_fork.stick[hand].seg >= 0 &&
+                   GetTickCount() - g_fork.seen < 250;
+        }
+
+        // Her hand, locked to the drawn stick (world).
+        bool forklift_hand_rot(int hand, Mat4* hand_world)
+        {
+            if (!forklift_stick_fresh(hand))
+                return false;
+            *hand_world = g_fork.stick[hand].hand_rel *
+                          g_fork.stick[hand].drawn;
+            return true;
+        }
+
+        void forklift_restore()
+        {
+            if (!g_fork.saved_mats)
+                return;
+            __try
+            {
+                for (int i = 0; i < g_fork.saved_count; ++i)
+                    memcpy(g_fork.saved_mats + g_fork.saved_index[i] * 16,
+                           g_fork.saved[i], sizeof(g_fork.saved[i]));
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER) {}
+            g_fork.saved_mats = nullptr;
+            g_fork.saved_count = 0;
+        }
+
+        // World point -> a segment's local frame (rows may carry scale).
+        void segment_local(const Mat4& w, const float* p, float* out)
+        {
+            float rel[3];
+            for (int k = 0; k < 3; ++k)
+                rel[k] = p[k] - w.m[3][k];
+            for (int k = 0; k < 3; ++k)
+            {
+                const float l2 = w.m[k][0] * w.m[k][0] +
+                                 w.m[k][1] * w.m[k][1] +
+                                 w.m[k][2] * w.m[k][2];
+                out[k] = l2 > 1.0e-12f
+                    ? (rel[0] * w.m[k][0] + rel[1] * w.m[k][1] +
+                       rel[2] * w.m[k][2]) / l2 : 0.0f;
+            }
+        }
+
+        void forklift_note_draw(void* instance, void* model)
+        {
+            g_fork.saved_mats = nullptr;
+            g_fork.saved_count = 0;
+            if (!g_bike.riding || !g_bike.forklift)
+                return;
+            const char* name = instance_name(instance);
+            if (!strstr(name, "forklift") || strstr(name, "gate"))
+                return;
+            __try
+            {
+                unsigned char* inst = static_cast<unsigned char*>(instance);
+                float* mats = *reinterpret_cast<float**>(
+                    inst + kOffInstanceMatrices);
+                void* m = instance_model_of(inst, model);
+                if (!mats || !m)
+                    return;
+                const int count = *reinterpret_cast<int*>(
+                    static_cast<unsigned char*>(m) + kOffModelNumSegments);
+                const ModelSegment* segs = *reinterpret_cast<ModelSegment**>(
+                    static_cast<unsigned char*>(m) + kOffModelSegments);
+                if (!segs || count <= 1 || count > 64)
+                    return;
+                const float metre = tune_world_scale();
+                if (g_fork.instance != instance)
+                {
+                    g_fork = ForkliftSticks{};
+                    g_fork.instance = instance;
+                }
+                // Find each stick once its hand's bar zone is known: the
+                // smallest segment within 15 cm of her hand, no side over
+                // 0.8 m (user 2026-12-13: segment 2, the 1 x 1.5 x 2 m body,
+                // contains both hands and was taken -- the whole forklift
+                // tilted). The two hands need different segments; else no
+                // stick moves (the hand-travel lever stays).
+                if (g_fork.stick[0].seg < 0 && g_fork.stick[1].seg < 0 &&
+                    g_bike.bar[0].zone_valid && g_bike.bar[1].zone_valid &&
+                    !g_fork.searched)
+                {
+                    g_fork.searched = true;
+                    int pick[2] = { -1, -1 };
+                    float pick_local[2][3]{};
+                    for (int hand = 0; hand < 2; ++hand)
+                    {
+                        const float* p = &g_bike.bar[hand].zone_world.m[3][0];
+                        float best_volume = 1.0e30f;
+                        for (int s = 1; s < count; ++s)
+                        {
+                            const Mat4 w = matrix_from_floats(mats + s * 16);
+                            float local[3];
+                            segment_local(w, p, local);
+                            float d2 = 0.0f, size[3];
+                            for (int k = 0; k < 3; ++k)
+                            {
+                                const float c = fmaxf(segs[s].minimum[k],
+                                    fminf(segs[s].maximum[k], local[k]));
+                                float a = 0.0f;
+                                for (int j2 = 0; j2 < 3; ++j2)
+                                    a += w.m[k][j2] * w.m[k][j2];
+                                d2 += (local[k] - c) * (local[k] - c) * a;
+                                size[k] = (segs[s].maximum[k] -
+                                           segs[s].minimum[k]) * sqrtf(a);
+                            }
+                            const float volume = size[0] * size[1] * size[2];
+                            const bool fits = size[0] <= 0.8f * metre &&
+                                size[1] <= 0.8f * metre &&
+                                size[2] <= 0.8f * metre;
+                            research_log("forklift: %s hand -- segment %d parent %d "
+                                "joint (%.0f %.0f %.0f), size %.2f x %.2f x "
+                                "%.2f m, %.2f m from her hand%s",
+                                hand == 0 ? "left" : "right", s,
+                                segs[s].parent, w.m[3][0], w.m[3][1],
+                                w.m[3][2], size[0] / metre, size[1] / metre,
+                                size[2] / metre, sqrtf(d2) / metre,
+                                fits ? "" : " (too big)");
+                            if (fits && d2 <= 0.0225f * metre * metre &&
+                                volume < best_volume)
+                            {
+                                best_volume = volume;
+                                pick[hand] = s;
+                                memcpy(pick_local[hand], local,
+                                       sizeof(local));
+                            }
+                        }
+                    }
+                    if (pick[0] >= 0 && pick[1] >= 0 && pick[0] != pick[1])
+                    {
+                        for (int hand = 0; hand < 2; ++hand)
+                        {
+                            ForkliftStick& st = g_fork.stick[hand];
+                            st.seg = pick[hand];
+                            memcpy(st.handle_local, pick_local[hand],
+                                   sizeof(pick_local[hand]));
+                            st.parent = segs[st.seg].parent;
+                            const Mat4 w =
+                                matrix_from_floats(mats + st.seg * 16);
+                            if (st.parent >= 0 && st.parent < count)
+                                st.rest_rel = w * rigid_inverse(
+                                    matrix_from_floats(
+                                        mats + st.parent * 16));
+                            else
+                                st.parent = -1;
+                            st.hand_rel = g_bike.bar[hand].zone_world *
+                                          rigid_inverse(w);
+                        }
+                        log("forklift: sticks = segments %d (left) and %d "
+                            "(right)", pick[0], pick[1]);
+                    }
+                    else
+                        log("forklift: no separate stick segments (picked "
+                            "%d / %d) -- the sticks stay still, hand travel "
+                            "drives", pick[0], pick[1]);
+                }
+                ForkliftStick& sl = g_fork.stick[0];
+                ForkliftStick& sr = g_fork.stick[1];
+                if (sl.seg < 0 && sr.seg < 0)
+                    return;
+                g_fork.seen = GetTickCount();
+                float handle[2][3]{};
+                for (int hand = 0; hand < 2; ++hand)
+                {
+                    ForkliftStick& st = g_fork.stick[hand];
+                    if (st.seg < 0)
+                        continue;
+                    const Mat4 w = st.parent >= 0
+                        ? st.rest_rel *
+                          matrix_from_floats(mats + st.parent * 16)
+                        : matrix_from_floats(mats + st.seg * 16);
+                    st.drawn = w;
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        st.pivot[k] = w.m[3][k];
+                        handle[hand][k] = w.m[3][k] +
+                            st.handle_local[0] * w.m[0][k] +
+                            st.handle_local[1] * w.m[1][k] +
+                            st.handle_local[2] * w.m[2][k];
+                    }
+                }
+                // Forward: across the line between the sticks (else away
+                // from the eye), level, away from Lara.
+                Mat4 eye;
+                memcpy(&eye.m[0][0], static_cast<const unsigned char*>(
+                           kMainCamera) + kOffCwTransform, sizeof(eye.m));
+                const float* any_pivot = sl.seg >= 0 ? sl.pivot : sr.pivot;
+                float away[3] = { any_pivot[0] - eye.m[3][0],
+                                  any_pivot[1] - eye.m[3][1], 0.0f };
+                float fwd[3] = { away[0], away[1], 0.0f };
+                if (sl.seg >= 0 && sr.seg >= 0 && sl.seg != sr.seg)
+                {
+                    const float lat[2] = { sr.pivot[0] - sl.pivot[0],
+                                           sr.pivot[1] - sl.pivot[1] };
+                    if (lat[0] * lat[0] + lat[1] * lat[1] >
+                        1.0e-4f * metre * metre)
+                    {
+                        fwd[0] = -lat[1];
+                        fwd[1] = lat[0];
+                    }
+                }
+                if (normalise3(fwd) < 1.0e-6f)
+                    return;
+                if (fwd[0] * away[0] + fwd[1] * away[1] < 0.0f)
+                {
+                    fwd[0] = -fwd[0];
+                    fwd[1] = -fwd[1];
+                }
+                const float up[3] = { 0.0f, 0.0f, 1.0f };
+                // axis = up x fwd: a positive turn tilts up toward forward.
+                const float axis[3] = { up[1] * fwd[2] - up[2] * fwd[1],
+                                        up[2] * fwd[0] - up[0] * fwd[2],
+                                        up[0] * fwd[1] - up[1] * fwd[0] };
+                memcpy(g_fork.axis, axis, sizeof(axis));
+                memcpy(g_fork.fwd, fwd, sizeof(fwd));
+                for (int hand = 0; hand < 2; ++hand)
+                {
+                    ForkliftStick& st = g_fork.stick[hand];
+                    BikeBar& b = g_bike.bar[hand];
+                    if (st.seg < 0)
+                        continue;
+                    float target = 0.0f;
+                    Mat4 world;
+                    g_recoil_bypass = true;
+                    const bool posed = b.held &&
+                        first_person_controller_world_pose(hand == 0, &world);
+                    g_recoil_bypass = false;
+                    if (posed)
+                    {
+                        float v[3];
+                        for (int k = 0; k < 3; ++k)
+                            v[k] = world.m[3][k] - st.pivot[k];
+                        const float a = atan2f(dot3(v, fwd), dot3(v, up));
+                        if (!st.grab_valid)
+                        {
+                            st.grab_valid = true;
+                            st.grab_angle = a - st.angle;
+                        }
+                        target = fmaxf(-kForkliftStickMax, fminf(
+                            kForkliftStickMax, wrap_pi(a - st.grab_angle)));
+                        st.angle = target;
+                    }
+                    else
+                    {
+                        st.grab_valid = false;
+                        st.angle *= 0.8f;   // springs back
+                        if (fabsf(st.angle) < 0.01f)
+                            st.angle = 0.0f;
+                    }
+                    b.lever = st.angle / kForkliftStickMax;
+                    st.rot = rotation_about_point(axis, st.angle, st.pivot);
+                    const Mat4 retail = matrix_from_floats(mats + st.seg * 16);
+                    st.drawn = st.drawn * st.rot;
+                    // Its subtree moves by drawn relative to retail.
+                    const Mat4 move = rigid_inverse(retail) * st.drawn;
+                    if (!camera_first_person_active())
+                        continue;
+                    for (int s = 0; s < count; ++s)
+                    {
+                        bool under = false;
+                        for (int p = s, guard = 0; p >= 0 && p < count &&
+                             guard < 16; p = segs[p].parent, ++guard)
+                            if (p == st.seg)
+                            {
+                                under = true;
+                                break;
+                            }
+                        if (!under || g_fork.saved_count >= 16)
+                            continue;
+                        const int i = g_fork.saved_count++;
+                        g_fork.saved_index[i] = s;
+                        memcpy(g_fork.saved[i], mats + s * 16,
+                               sizeof(g_fork.saved[i]));
+                        const Mat4 moved =
+                            matrix_from_floats(mats + s * 16) * move;
+                        memcpy(mats + s * 16, &moved.m[0][0],
+                               sizeof(moved.m));
+                    }
+                    g_fork.saved_mats = mats;
+                }
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER)
+            {
+                forklift_restore();
+            }
+        }
+
+        // Mounted gun research (user 2026-12-13: the Kazakhstan turret
+        // needs grab-the-handles aiming). While Lara is in player state
+        // id 48 (vtable 0x00F05C58), the turret's segments are logged
+        // once, then every 0.5 s which segments have turned since she
+        // mounted it (angle and axis), to find its yaw and pitch parts.
+        struct TurretResearch
+        {
+            void* instance = nullptr;
+            int count = 0;
+            float start[48][16];
+            DWORD next = 0;
+            unsigned lines = 0;
+        };
+        TurretResearch g_turret_research;
+
+        bool lara_on_turret()
+        {
+            __try
+            {
+                const unsigned char* player =
+                    *reinterpret_cast<unsigned char* const*>(0x0111713C);
+                if (!player)
+                    return false;
+                const unsigned char* state =
+                    *reinterpret_cast<unsigned char* const*>(player - 0x70 + 4);
+                return state && *reinterpret_cast<const uintptr_t*>(state) ==
+                                    0x00F05C58;
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        // Research (user 2026-12-13: aim the gun directly from the hands,
+        // like the levers, not by sending keys): find where retail keeps
+        // the gun's yaw and pitch. Memory near the turret, Lara's state and
+        // her player data is snapshotted at the mount; values that keep
+        // changing by the gun's measured turn (radians, degrees or 16-bit
+        // angle units, either sign) survive and are logged.
+        struct AngleScan
+        {
+            static const int kRegions = 12;
+            static const int kBytes = 0x800;
+            const unsigned char* base[kRegions]{};
+            int size[kRegions]{};
+            const char* label[kRegions]{};
+            unsigned char start[kRegions][kBytes];
+            // per 2-byte slot: bits 0-7 float tests, 8-15 short tests
+            uint16_t alive[kRegions][kBytes / 2];
+            uint8_t confirm[kRegions][kBytes / 2];
+            float yaw0 = 0.0f, pitch0 = 0.0f;
+            bool armed = false;
+            DWORD next = 0;
+            unsigned reports = 0;
+            unsigned last_survivors = ~0u;
+        };
+        AngleScan g_angle_scan;
+
+        bool angle_scan_readable(const void* p, int bytes)
+        {
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+                (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+                !(mbi.Protect & (PAGE_READONLY | PAGE_READWRITE |
+                                 PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
+                                 PAGE_WRITECOPY)))
+                return false;
+            const uintptr_t end = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+            return (uintptr_t)p + bytes <= end;
+        }
+
+        void angle_scan_add(AngleScan& a, int& n, const void* p, int bytes,
+                            const char* label)
+        {
+            if (n >= AngleScan::kRegions || !p)
+                return;
+            for (int i = 0; i < n; ++i)
+                if (a.base[i] == p)
+                    return;
+            bytes = bytes > AngleScan::kBytes ? AngleScan::kBytes : bytes;
+            while (bytes >= 0x40 && !angle_scan_readable(p, bytes))
+                bytes /= 2;
+            if (bytes < 0x40)
+                return;
+            a.base[n] = static_cast<const unsigned char*>(p);
+            a.size[n] = bytes;
+            a.label[n] = label;
+            ++n;
+        }
+
+        void angle_scan_arm(void* turret, float yaw, float pitch)
+        {
+            AngleScan& a = g_angle_scan;
+            memset(&a, 0, sizeof(a));
+            a.last_survivors = ~0u;
+            int n = 0;
+            __try
+            {
+                const unsigned char* player =
+                    *reinterpret_cast<unsigned char* const*>(0x0111713C);
+                const unsigned char* t = static_cast<unsigned char*>(turret);
+                angle_scan_add(a, n, t, 0x800, "turret");
+                if (player)
+                {
+                    angle_scan_add(a, n, player - 0x70, 0x800, "playerdata");
+                    angle_scan_add(a, n, player - 0x70 + 0x800, 0x800,
+                                   "playerdata+800");
+                    const unsigned char* state =
+                        *reinterpret_cast<unsigned char* const*>(
+                            player - 0x70 + 4);
+                    angle_scan_add(a, n, state, 0x200, "lara state");
+                }
+                // Heap blocks the turret instance points to.
+                for (int off = 0; off < 0x300 && n < AngleScan::kRegions;
+                     off += 4)
+                {
+                    const uintptr_t v =
+                        *reinterpret_cast<const uintptr_t*>(t + off);
+                    if (v < 0x01200000 || v > 0x7FFE0000 || (v & 3) ||
+                        (v >= (uintptr_t)t && v < (uintptr_t)t + 0x800))
+                        continue;
+                    static char names[AngleScan::kRegions][24];
+                    sprintf_s(names[n], "turret+%03X->", off);
+                    angle_scan_add(a, n, (const void*)v, 0x400, names[n]);
+                }
+                for (int r = 0; r < n; ++r)
+                    memcpy(a.start[r], a.base[r], a.size[r]);
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER)
+            {
+                return;
+            }
+            memset(a.alive, 0xFF, sizeof(a.alive));
+            a.yaw0 = yaw;
+            a.pitch0 = pitch;
+            a.armed = true;
+            log("turret scan: %d memory regions armed", n);
+            for (int r = 0; r < n; ++r)
+                log("turret scan: region %d %s at %p, 0x%X bytes", r,
+                    a.label[r], a.base[r], a.size[r]);
+        }
+
+        void angle_scan_sample(float yaw, float pitch)
+        {
+            AngleScan& a = g_angle_scan;
+            const DWORD now = GetTickCount();
+            if (!a.armed || now < a.next)
+                return;
+            a.next = now + 250;
+            const float dy = wrap_pi(yaw - a.yaw0);
+            const float dp = pitch - a.pitch0;
+            const float deg = 57.2957795f;
+            const bool yaw_big = fabsf(dy) > 5.0f / deg;
+            const bool pitch_big = fabsf(dp) > 3.0f / deg;
+            // test k: axis (k&4: pitch), unit (k&2: degrees / 4096), sign (k&1)
+            unsigned survivors = 0;
+            __try
+            {
+                for (int r = 0; r < AngleScan::kRegions; ++r)
+                {
+                    if (!a.base[r])
+                        continue;
+                    for (int slot = 0; slot < a.size[r] / 2; ++slot)
+                    {
+                        uint16_t& m = a.alive[r][slot];
+                        if (!m)
+                            continue;
+                        const int off = slot * 2;
+                        // floats (4-aligned)
+                        if ((off & 3) == 0 && off + 4 <= a.size[r] && (m & 0xFF))
+                        {
+                            float f0, f1;
+                            memcpy(&f0, a.start[r] + off, 4);
+                            memcpy(&f1, a.base[r] + off, 4);
+                            if (!std::isfinite(f0) || !std::isfinite(f1) ||
+                                fabsf(f1) > 1.0e5f)
+                                m &= 0xFF00;
+                            for (int k = 0; k < 8 && (m & 0xFF); ++k)
+                            {
+                                if (!(m & (1u << k)))
+                                    continue;
+                                const float ang = (k & 4) ? dp : dy;
+                                const float want = ((k & 1) ? -ang : ang) *
+                                                   ((k & 2) ? deg : 1.0f);
+                                float d = f1 - f0;
+                                if (k & 2)
+                                    d = fmodf(d + 540.0f, 360.0f) - 180.0f;
+                                else
+                                    d = wrap_pi(d);
+                                const float tol = fabsf(want) * 0.15f +
+                                                  ((k & 2) ? 1.2f : 0.02f);
+                                if (fabsf(d - want) > tol)
+                                    m &= ~(1u << k);
+                            }
+                        }
+                        // shorts
+                        for (int k = 0; k < 8 && (m & 0xFF00); ++k)
+                        {
+                            const unsigned bit = 1u << (8 + k);
+                            if (!(m & bit))
+                                continue;
+                            const float ang = (k & 4) ? dp : dy;
+                            const float unit = (k & 2) ? 4096.0f : 65536.0f;
+                            const float want = ((k & 1) ? -ang : ang) * unit /
+                                               6.2831853f;
+                            int16_t s0, s1;
+                            memcpy(&s0, a.start[r] + off, 2);
+                            memcpy(&s1, a.base[r] + off, 2);
+                            float d = (float)(int16_t)(s1 - s0);
+                            if (k & 2)
+                                d = (float)(((int)(s1 - s0) % 4096 + 6144) %
+                                            4096 - 2048);
+                            if (fabsf(d - want) > fabsf(want) * 0.15f +
+                                                      unit / 300.0f)
+                                m &= ~bit;
+                        }
+                        if (m && ((yaw_big && (m & 0x3333)) ||
+                                  (pitch_big && (m & 0xCCCC))))
+                        {
+                            if (a.confirm[r][slot] < 255)
+                                ++a.confirm[r][slot];
+                        }
+                        if (m && a.confirm[r][slot] >= 3)
+                            ++survivors;
+                    }
+                }
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER)
+            {
+                a.armed = false;
+                log("turret scan: memory went away -- stopped");
+                return;
+            }
+            if (survivors == a.last_survivors || a.reports > 30 ||
+                !(yaw_big || pitch_big))
+                return;
+            a.last_survivors = survivors;
+            ++a.reports;
+            log("turret scan: gun yaw %+.1f pitch %+.1f deg since mount -- %u "
+                "candidates", dy * deg, dp * deg, survivors);
+            int shown = 0;
+            for (int r = 0; r < AngleScan::kRegions && shown < 24; ++r)
+                for (int slot = 0; slot < a.size[r] / 2 && shown < 24; ++slot)
+                {
+                    const uint16_t m = a.alive[r][slot];
+                    if (!m || a.confirm[r][slot] < 3)
+                        continue;
+                    ++shown;
+                    float f = 0.0f;
+                    int16_t sh = 0;
+                    memcpy(&f, a.base[r] + slot * 2, 4);
+                    memcpy(&sh, a.base[r] + slot * 2, 2);
+                    log("turret scan:   %s+0x%03X tests 0x%04X (float %.4f, "
+                        "short %d), confirmed %u", a.label[r], slot * 2, m, f,
+                        sh, a.confirm[r][slot]);
+                }
+        }
+
+        void turret_research_note(void* instance, void* model)
+        {
+            TurretResearch& r = g_turret_research;
+            const char* name = instance_name(instance);
+            if (!strstr(name, "turret"))
+                return;
+            if (!lara_on_turret())
+            {
+                r.instance = nullptr;
+                g_turret_mounted = false;
+                g_turret_dyaw = 0.0f;
+                g_turret_body_fix_on = false;
+                g_angle_scan.armed = false;
+                return;
+            }
+            // Two turrets are drawn here (log 2026-12-13): only the one
+            // within 2.5 m of Lara is hers.
+            if (g_first_person_instance)
+            {
+                __try
+                {
+                    const float* me = reinterpret_cast<const float*>(
+                        static_cast<unsigned char*>(g_first_person_instance) +
+                        0x10);
+                    const float* at = reinterpret_cast<const float*>(
+                        static_cast<unsigned char*>(instance) + 0x10);
+                    float d2 = 0.0f;
+                    for (int k = 0; k < 3; ++k)
+                        d2 += (at[k] - me[k]) * (at[k] - me[k]);
+                    const float reach = 2.5f * tune_world_scale();
+                    if (d2 > reach * reach)
+                        return;
+                }
+                __except(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    return;
+                }
+            }
+            __try
+            {
+                unsigned char* inst = static_cast<unsigned char*>(instance);
+                float* mats = *reinterpret_cast<float**>(
+                    inst + kOffInstanceMatrices);
+                void* m = instance_model_of(inst, model);
+                if (!mats || !m)
+                    return;
+                const int count = *reinterpret_cast<int*>(
+                    static_cast<unsigned char*>(m) + kOffModelNumSegments);
+                const ModelSegment* segs = *reinterpret_cast<ModelSegment**>(
+                    static_cast<unsigned char*>(m) + kOffModelSegments);
+                if (!segs || count <= 0 || count > 48)
+                    return;
+                const float metre = tune_world_scale();
+                const DWORD now = GetTickCount();
+                // The gun: the last segment (1 of 2 for russia_turret).
+                g_turret_gun = matrix_from_floats(mats + (count - 1) * 16);
+                g_turret_gun_seen = now ? now : 1;
+                const float gun_yaw = atan2f(g_turret_gun.m[1][1],
+                                             g_turret_gun.m[1][0]);
+                if (r.instance != instance || !g_turret_mounted)
+                {
+                    g_turret_mounted = true;
+                    g_turret_mount_at = now;
+                    g_turret_grip_learned[0] = g_turret_grip_learned[1] = false;
+                    g_turret_seated = false;
+                    g_turret_yaw0 = gun_yaw;
+                    for (int k = 0; k < 3; ++k)
+                        g_turret_pivot[k] = g_turret_gun.m[3][k];
+                    float d = 0.0f;
+                    __try
+                    {
+                        const float* me = reinterpret_cast<const float*>(
+                            static_cast<unsigned char*>(
+                                g_first_person_instance) + 0x10);
+                        for (int k = 0; k < 3; ++k)
+                            d += (g_turret_pivot[k] - me[k]) *
+                                 g_turret_gun.m[1][k];
+                    }
+                    __except(EXCEPTION_EXECUTE_HANDLER) {}
+                    g_turret_barrel_sign = d >= 0.0f ? 1 : -1;
+                    __try
+                    {
+                        const unsigned char* me = static_cast<unsigned char*>(
+                            g_first_person_instance);
+                        memcpy(g_turret_lara_pos0, me + 0x10,
+                               sizeof(g_turret_lara_pos0));
+                        g_turret_lara_yaw0 = *reinterpret_cast<const float*>(
+                            me + kOffInstanceHeading);
+                    }
+                    __except(EXCEPTION_EXECUTE_HANDLER) {}
+                    log("turret: mounted -- barrel along the gun's local %cy; "
+                        "Lara and the view stay put as it turns",
+                        g_turret_barrel_sign > 0 ? '+' : '-');
+                }
+                g_turret_dyaw = wrap_pi(gun_yaw - g_turret_yaw0);
+                if (interact_debug_enabled())
+                {
+                    for (int s2 = 0; s2 < count; ++s2)
+                        interact_debug_box(matrix_from_floats(mats + s2 * 16),
+                                           segs[s2].minimum, segs[s2].maximum,
+                                           s2 == count - 1 ? 0xFFFFE040u
+                                                           : 0xFF909090u);
+                    float grips[2][3], barrel[3];
+                    if (turret_handles(grips))
+                        for (int h = 0; h < 2; ++h)
+                        {
+                            Mat4 at = Mat4::identity();
+                            for (int k = 0; k < 3; ++k)
+                                at.m[3][k] = grips[h][k];
+                            const float c = 0.03f * metre, z = 0.25f * metre;
+                            const float lo[3] = { -c, -c, -c },
+                                        hi[3] = { c, c, c };
+                            const float zlo[3] = { -z, -z, -z },
+                                        zhi[3] = { z, z, z };
+                            const bool held = g_bike.bar[h].held &&
+                                              g_bike.bar[h].turret_locked;
+                            interact_debug_box(at, lo, hi, 0xFF40FF40u);
+                            interact_debug_box(at, zlo, zhi,
+                                held ? 0xFF40FF40u : 0xFFFF4040u);
+                        }
+                    if (turret_barrel(barrel, nullptr))
+                    {
+                        float end[3];
+                        for (int k = 0; k < 3; ++k)
+                            end[k] = g_turret_gun.m[3][k] +
+                                     barrel[k] * 3.0f * metre;
+                        interact_debug_line(&g_turret_gun.m[3][0], end,
+                                            0xFF40E0FFu);
+                    }
+                }
+                {
+                    float bz = g_turret_gun.m[1][2] * g_turret_barrel_sign;
+                    float bl = sqrtf(g_turret_gun.m[1][0] * g_turret_gun.m[1][0] +
+                                     g_turret_gun.m[1][1] * g_turret_gun.m[1][1] +
+                                     bz * bz);
+                    const float pitch = bl > 1.0e-6f
+                        ? asinf(fmaxf(-1.0f, fminf(1.0f, bz / bl))) : 0.0f;
+                    const float barrel_yaw = atan2f(
+                        g_turret_gun.m[1][1] * g_turret_barrel_sign,
+                        g_turret_gun.m[1][0] * g_turret_barrel_sign);
+                    turret_angles_note(r.instance != instance, barrel_yaw,
+                                       pitch);
+                    // Angle scan: research done (the angles are on Lara's
+                    // turret state, +0x4C / +0x48); off.
+                    if (false)
+                    {
+                        static void* armed_for = nullptr;
+                        if (armed_for != instance || !g_angle_scan.armed)
+                        {
+                            armed_for = instance;
+                            angle_scan_arm(instance, barrel_yaw, pitch);
+                        }
+                    }
+                    else
+                        angle_scan_sample(barrel_yaw, pitch);
+                }
+                // Her motion since the mount, undone: turn back by her yaw
+                // change about where she is, then move her back.
+                g_turret_body_fix_on = false;
+                __try
+                {
+                    const unsigned char* me = static_cast<unsigned char*>(
+                        g_first_person_instance);
+                    const float* pos = reinterpret_cast<const float*>(
+                        me + 0x10);
+                    const float yaw = *reinterpret_cast<const float*>(
+                        me + kOffInstanceHeading);
+                    if (std::isfinite(yaw) && std::isfinite(pos[0]) &&
+                        std::isfinite(pos[1]) && std::isfinite(pos[2]))
+                    {
+                        g_turret_lara_dyaw = wrap_pi(yaw - g_turret_lara_yaw0);
+                        const float up[3] = { 0.0f, 0.0f, 1.0f };
+                        g_turret_body_turn =
+                            rotation_about_point(up, -g_turret_lara_dyaw, pos);
+                        g_turret_body_fix =
+                            rotation_about_point(up, -g_turret_lara_dyaw, pos) *
+                            translation(g_turret_lara_pos0[0] - pos[0],
+                                        g_turret_lara_pos0[1] - pos[1],
+                                        g_turret_lara_pos0[2] - pos[2]);
+                        g_turret_body_fix_on = true;
+                        static DWORD said = 0;
+                        if (now - said > 1000)
+                        {
+                            said = now;
+                            static unsigned reports = 0;
+                            if (reports++ < 40)
+                                research_log("turret: gun turned %+.1f deg; Lara "
+                                    "turned %+.1f deg, moved %.2f m -- put "
+                                    "back", g_turret_dyaw * 57.2957795f,
+                                    g_turret_lara_dyaw * 57.2957795f,
+                                    sqrtf((pos[0] - g_turret_lara_pos0[0]) *
+                                          (pos[0] - g_turret_lara_pos0[0]) +
+                                          (pos[1] - g_turret_lara_pos0[1]) *
+                                          (pos[1] - g_turret_lara_pos0[1])) /
+                                        metre);
+                        }
+                    }
+                }
+                __except(EXCEPTION_EXECUTE_HANDLER) {}
+                if (r.instance != instance)
+                {
+                    r.instance = instance;
+                    r.count = count;
+                    r.next = now + 500;
+                    memcpy(r.start, mats, sizeof(float) * 16 * count);
+                    static unsigned listed = 0;
+                    if (listed++ < 2)
+                    {
+                        research_log("turret research: %s, %d segments (Lara "
+                            "mounted it)", name, count);
+                        for (int k = 0; k < count; ++k)
+                            research_log("turret research: segment %d parent %d "
+                                "joint (%.0f %.0f %.0f) box (%.2f %.2f %.2f)"
+                                "..(%.2f %.2f %.2f) m", k, segs[k].parent,
+                                mats[k * 16 + 12], mats[k * 16 + 13],
+                                mats[k * 16 + 14], segs[k].minimum[0] / metre,
+                                segs[k].minimum[1] / metre,
+                                segs[k].minimum[2] / metre,
+                                segs[k].maximum[0] / metre,
+                                segs[k].maximum[1] / metre,
+                                segs[k].maximum[2] / metre);
+                    }
+                    return;
+                }
+                if (now < r.next || r.lines >= 80)
+                    return;
+                r.next = now + 500;
+                char text[512];
+                int used = 0;
+                for (int k = 0; k < count && used < 460; ++k)
+                {
+                    // R0^T R: the rotation since mounting.
+                    float tr = 0.0f;
+                    float ax[3] = { 0.0f, 0.0f, 0.0f };
+                    const float* a = r.start[k];
+                    const float* b = mats + k * 16;
+                    float rel[3][3];
+                    for (int i = 0; i < 3; ++i)
+                        for (int j = 0; j < 3; ++j)
+                        {
+                            float v = 0.0f;
+                            for (int q = 0; q < 3; ++q)
+                                v += a[i * 4 + q] * b[j * 4 + q];
+                            rel[i][j] = v;
+                        }
+                    tr = rel[0][0] + rel[1][1] + rel[2][2];
+                    ax[0] = rel[1][2] - rel[2][1];
+                    ax[1] = rel[2][0] - rel[0][2];
+                    ax[2] = rel[0][1] - rel[1][0];
+                    const float angle = acosf(fmaxf(-1.0f,
+                        fminf(1.0f, 0.5f * (tr - 1.0f)))) * 57.2957795f;
+                    if (!(angle > 1.0f))
+                        continue;
+                    normalise3(ax);
+                    used += sprintf_s(text + used, sizeof(text) - used,
+                        " seg %d %.0f deg (%+.1f %+.1f %+.1f);", k, angle,
+                        ax[0], ax[1], ax[2]);
+                }
+                ++r.lines;
+                research_log("turret research: turned since mounting (segment-local "
+                    "axis):%s", used ? text : " nothing");
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER) {}
+        }
+
+        // Mounted gun aiming (user 2026-12-13: grab the handles to aim).
+        // Retail turns the gun with the movement keys (A / D swivel,
+        // W / S tilt; log 2026-12-13). With a hand on a handle (the bike
+        // bar grips, learned from her animated hands), the barrel follows
+        // the line from the hands through the gun's pivot -- handles right
+        // swing it left, handles down tilt it up -- relative to where they
+        // were at the grab, and keys are sent until the gun lines up.
+        // Each key's direction is learned from how the gun actually moves.
+        struct TurretAim
+        {
+            bool grabbed = false;
+            int barrel_sign = 0;        // gun local +y (+1) or -y is the barrel
+            float gun0[2]{}, hands0[2]{};   // yaw, pitch at the grab
+            int sign_d = -1;            // D changes the gun's yaw by this sign
+            int sign_w = 1;             // W changes its pitch by this sign
+            bool yaw_on = false, pitch_on = false;
+            unsigned mask = 0;
+            unsigned last_logged = ~0u;
+            int yaw_key = 0, pitch_key = 0;   // +1 D / W, -1 A / S
+            DWORD yaw_since = 0, pitch_since = 0;
+            float yaw_start = 0.0f, pitch_start = 0.0f;
+            bool grabbed_now = false;
+            unsigned held_mask = 0;     // which hands hold
+        };
+        TurretAim g_turret_aim;
+
+        // Lara's turret state angles: which one is the swivel (the wider
+        // range), its sign against the gun's measured turn (learned from
+        // any turn of 10+ degrees), and the hands' turn written to it.
+        struct TurretAngles
+        {
+            int yaw_off = 0x4C, pitch_off = 0x48;
+            float lo[2]{}, hi[2]{};          // [0] yaw var, [1] pitch var
+            float var0[2]{}, gun0[2]{};      // at the mount
+            float grab_var[2]{};
+            float out[2]{};
+            int sign[2] = { 1, 1 };
+            bool learned[2] = { false, false };
+            void* state = nullptr;
+            DWORD at = 0;
+        };
+        TurretAngles g_turret_angles;
+
+        unsigned char* turret_state()
+        {
+            __try
+            {
+                unsigned char* player =
+                    *reinterpret_cast<unsigned char**>(0x0111713C);
+                if (!player)
+                    return nullptr;
+                unsigned char* state =
+                    *reinterpret_cast<unsigned char**>(player - 0x70 + 4);
+                if (state && *reinterpret_cast<uintptr_t*>(state) ==
+                                 0x00F05C58)
+                    return state;
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER) {}
+            return nullptr;
+        }
+
+        // Called each frame on the gun (gun_yaw / gun_pitch: the barrel's
+        // world angles); with grabbed, the hands' turns are written.
+        void turret_write_angles(float hand_dyaw, float hand_dpitch,
+                                 float gun_yaw, float gun_pitch, bool grab)
+        {
+            TurretAngles& a = g_turret_angles;
+            unsigned char* state = turret_state();
+            if (!state)
+                return;
+            __try
+            {
+                float* v[2] = {
+                    reinterpret_cast<float*>(state + a.yaw_off),
+                    reinterpret_cast<float*>(state + a.pitch_off) };
+                if (grab)
+                {
+                    for (int i = 0; i < 2; ++i)
+                        a.grab_var[i] = a.out[i] = *v[i];
+                }
+                const float want[2] = {
+                    a.grab_var[0] + a.sign[0] * hand_dyaw,
+                    a.grab_var[1] + a.sign[1] * hand_dpitch };
+                // A little smoothing for hand tremor (about 40 ms).
+                const DWORD now = GetTickCount();
+                for (int i = 0; i < 2; ++i)
+                {
+                    float w = want[i];
+                    if (a.hi[i] > a.lo[i])
+                        w = fminf(a.hi[i], fmaxf(a.lo[i], w));
+                    a.out[i] += (w - a.out[i]) * 0.5f;
+                    *v[i] = a.out[i];
+                }
+                (void)now;
+                (void)gun_yaw;
+                (void)gun_pitch;
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER) {}
+        }
+
+        // At the mount and each frame on the gun: ranges, and the sign
+        // learned from the gun's own turn against the state's.
+        void turret_angles_note(bool mounted_now, float gun_yaw,
+                                float gun_pitch)
+        {
+            TurretAngles& a = g_turret_angles;
+            unsigned char* state = turret_state();
+            if (!state)
+                return;
+            __try
+            {
+                const float* v48 = reinterpret_cast<float*>(state + 0x48);
+                const float* v4c = reinterpret_cast<float*>(state + 0x4C);
+                if (mounted_now || a.state != state)
+                {
+                    a.state = state;
+                    const unsigned char* target =
+                        *reinterpret_cast<unsigned char**>(state + 0x3C);
+                    const unsigned char* data = target
+                        ? *reinterpret_cast<unsigned char* const*>(
+                              target + 0x1C0) : nullptr;
+                    float r4c[2] = { 0, 0 }, r48[2] = { 0, 0 };
+                    if (data)
+                    {
+                        r4c[0] = *reinterpret_cast<const short*>(data + 0x7C);
+                        r4c[1] = *reinterpret_cast<const short*>(data + 0x7E);
+                        r48[0] = *reinterpret_cast<const short*>(data + 0xC0);
+                        r48[1] = *reinterpret_cast<const short*>(data + 0xC2);
+                    }
+                    const bool swap = fabsf(r48[1] - r48[0]) >
+                                      fabsf(r4c[1] - r4c[0]);
+                    a.yaw_off = swap ? 0x48 : 0x4C;
+                    a.pitch_off = swap ? 0x4C : 0x48;
+                    const float* ry = swap ? r48 : r4c;
+                    const float* rp = swap ? r4c : r48;
+                    const float rad = 0.0174532924f;
+                    a.lo[0] = fminf(ry[0], ry[1]) * rad;
+                    a.hi[0] = fmaxf(ry[0], ry[1]) * rad;
+                    a.lo[1] = fminf(rp[0], rp[1]) * rad;
+                    a.hi[1] = fmaxf(rp[0], rp[1]) * rad;
+                    a.var0[0] = *reinterpret_cast<float*>(state + a.yaw_off);
+                    a.var0[1] = *reinterpret_cast<float*>(state + a.pitch_off);
+                    a.gun0[0] = gun_yaw;
+                    a.gun0[1] = gun_pitch;
+                    log("turret: state +0x48 %.3f [%g..%g deg], +0x4C %.3f "
+                        "[%g..%g deg]; swivel is +0x%02X", *v48, r48[0],
+                        r48[1], *v4c, r4c[0], r4c[1], a.yaw_off);
+                    return;
+                }
+                const float gun[2] = { wrap_pi(gun_yaw - a.gun0[0]),
+                                       gun_pitch - a.gun0[1] };
+                const float var[2] = {
+                    *reinterpret_cast<float*>(state + a.yaw_off) - a.var0[0],
+                    *reinterpret_cast<float*>(state + a.pitch_off) - a.var0[1]
+                };
+                const float need[2] = { 0.17f, 0.10f };
+                for (int i = 0; i < 2; ++i)
+                {
+                    if (fabsf(var[i]) < need[i] || fabsf(gun[i]) < need[i] * 0.5f)
+                        continue;
+                    const float ratio = gun[i] / var[i];
+                    const int s = ratio > 0.0f ? 1 : -1;
+                    if (!a.learned[i] || s != a.sign[i])
+                    {
+                        a.learned[i] = true;
+                        a.sign[i] = s;
+                        log("turret: the gun's %s follows its state value "
+                            "x%.2f -- sign %+d", i ? "tilt" : "swivel", ratio,
+                            s);
+                    }
+                }
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER) {}
+        }
+
+        void turret_aim_update()
+        {
+            TurretAim& t = g_turret_aim;
+            const DWORD now = GetTickCount();
+            t.mask = 0;
+            if (!g_bike.riding || !g_bike.turret ||
+                now - g_turret_gun_seen > 250)
+            {
+                t.grabbed = false;
+                t.barrel_sign = 0;
+                return;
+            }
+            float hands[3] = { 0.0f, 0.0f, 0.0f };
+            int held = 0;
+            // A second hand taking hold (or one letting go) moves the hands'
+            // centre; the aim starts again from there (user 2026-12-13:
+            // the gun swung right when the right hand joined the left).
+            unsigned mask = 0;
+            for (int hand = 0; hand < 2; ++hand)
+                if (g_bike.bar[hand].held)
+                    mask |= 1u << hand;
+            if (mask != t.held_mask)
+            {
+                if (t.grabbed && mask)
+                    log("turret: hands on the gun now %s -- aim continues "
+                        "from here", mask == 3 ? "both" : mask == 1 ? "left"
+                                                                    : "right");
+                t.held_mask = mask;
+                t.grabbed = false;
+            }
+            for (int hand = 0; hand < 2; ++hand)
+            {
+                Mat4 world;
+                if (!g_bike.bar[hand].held)
+                    continue;
+                g_recoil_bypass = true;
+                const bool posed =
+                    first_person_controller_world_pose(hand == 0, &world);
+                g_recoil_bypass = false;
+                if (!posed)
+                    continue;
+                for (int k = 0; k < 3; ++k)
+                    hands[k] += world.m[3][k];
+                ++held;
+            }
+            if (!held)
+            {
+                t.grabbed = false;
+                return;
+            }
+            for (float& v : hands)
+                v /= (float)held;
+            const Mat4& g = g_turret_gun;
+            const float* pivot = &g.m[3][0];
+            t.barrel_sign = g_turret_barrel_sign;
+            float b[3] = { g.m[1][0] * t.barrel_sign, g.m[1][1] * t.barrel_sign,
+                           g.m[1][2] * t.barrel_sign };
+            if (normalise3(b) < 1.0e-6f)
+                return;
+            const float gun_yaw = atan2f(b[1], b[0]);
+            const float gun_pitch = asinf(fmaxf(-1.0f, fminf(1.0f, b[2])));
+            const float h[3] = { pivot[0] - hands[0], pivot[1] - hands[1],
+                                 pivot[2] - hands[2] };
+            const float flat = sqrtf(h[0] * h[0] + h[1] * h[1]);
+            if (flat < 1.0e-3f)
+                return;
+            const float hand_yaw = atan2f(h[1], h[0]);
+            const float hand_pitch = atan2f(h[2], flat);
+            if (!t.grabbed)
+            {
+                t.grabbed = true;
+                t.gun0[0] = gun_yaw;
+                t.gun0[1] = gun_pitch;
+                t.hands0[0] = hand_yaw;
+                t.hands0[1] = hand_pitch;
+                t.yaw_on = t.pitch_on = false;
+                t.grabbed_now = true;
+                log("turret: handles gripped -- aiming with the hands");
+            }
+            // Direct aim (user 2026-12-13: "use our own two point pivot ...
+            // instead of sending the gamepad turning", like the levers).
+            // Retail keeps the gun's angles on Lara's turret state (vtable
+            // 0x00F05C58 Process at 0x00568D80): +0x4C and +0x48, radians,
+            // each clamped by degree limits on the gun's data (+0x7C/+0x7E
+            // for +0x4C, +0xC0/+0xC2 for +0x48), and nudged by the stick
+            // each frame. The hands' turn since the grab is written there.
+            turret_write_angles(wrap_pi(hand_yaw - t.hands0[0]),
+                                hand_pitch - t.hands0[1], gun_yaw, gun_pitch,
+                                t.grabbed_now);
+            t.grabbed_now = false;
+        }
+
+        // Physical push button (Anniversary port 2026-12-11, Legend
+        // 2026-12-13: the Tokyo is_tokyo_fireswitch), first person only.
+        // Retail presses it in interact state id 49 (vtable 0x00F05C1C). Here a hand's fingertips (8 cm ahead of the grip along
+        // the controller's forward) push the button's face toward the wall;
+        // the button part is drawn pushed in with the hand, the hand cannot
+        // go deeper than its travel (4 cm), and at full push one interact
+        // press is sent and retail's canned press is skipped.
+        struct ButtonTrack
+        {
+            void* instance = nullptr;
+            DWORD seen = 0;
+            int seg = -1;
+            float lo[3]{}, hi[3]{};   // the button segment's box, local
+            int axis = -1;            // local push axis
+            float sign = 1.0f;        // the face toward Lara: +1 = hi
+            Mat4 world = Mat4::identity();
+            float push_world[3]{};    // unit, into the wall
+            float travel = 0.0f;      // game units
+            bool rigid = false;       // one-piece model: drawn unmoved
+            float press = 0.0f;       // game units, drawn
+            int hand = -1;            // the pushing hand
+            float excess = 0.0f;      // how far that hand is past the travel
+            bool zone[2] = { false, false };
+            bool fired = false;
+            DWORD cooldown_until = 0;
+            DWORD pulse_at = 0;
+            DWORD skip_until = 0;
+            float* saved_mats = nullptr;
+            int saved_count = 0;
+            float saved[16][16];
+            int saved_index[16];
+        };
+        ButtonTrack g_button;
+        const uintptr_t kButtonPressState = kLeverPullState;
+
+        bool button_name(const char* name)
+        {
+            // Legend: is_tokyo_fireswitch, is_grave_buttonstand,
+            // is_russia_buttonb (not the lever-type *switch objects).
+            return strstr(name, "fireswitch") != nullptr ||
+                   strstr(name, "button") != nullptr;
+        }
+
+        void button_restore()
+        {
+            if (!g_button.saved_mats)
+                return;
+            __try
+            {
+                for (int i = 0; i < g_button.saved_count; ++i)
+                    memcpy(g_button.saved_mats + g_button.saved_index[i] * 16,
+                           g_button.saved[i], sizeof(g_button.saved[i]));
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER) {}
+            g_button.saved_mats = nullptr;
+            g_button.saved_count = 0;
+        }
+
+        bool button_fresh()
+        {
+            return g_first_person_active && g_button.instance &&
+                   g_button.axis >= 0 && GetTickCount() - g_button.seen < 250;
+        }
+
+        void button_note_draw(void* instance, void* model)
+        {
+            g_button.saved_mats = nullptr;
+            g_button.saved_count = 0;
+            if (!config().gesture_controls)
+                return;
+            const char* name = instance_name(instance);
+            if (!button_name(name))
+                return;
+            __try
+            {
+                unsigned char* inst = static_cast<unsigned char*>(instance);
+                float* mats = *reinterpret_cast<float**>(
+                    inst + kOffInstanceMatrices);
+                void* m = instance_model_of(inst, model);
+                if (!mats || !m)
+                    return;
+                const int count = *reinterpret_cast<int*>(
+                    static_cast<unsigned char*>(m) + kOffModelNumSegments);
+                const ModelSegment* segs = *reinterpret_cast<ModelSegment**>(
+                    static_cast<unsigned char*>(m) + kOffModelSegments);
+                if (!segs || count <= 0 || count > 16)
+                    return;
+                const float metre = tune_world_scale();
+                const float* me = reinterpret_cast<const float*>(
+                    static_cast<unsigned char*>(g_first_person_instance) +
+                    0x10);
+                const DWORD now = GetTickCount();
+                if (g_button.instance && g_button.instance != instance &&
+                    now - g_button.seen < 200)
+                {
+                    if (g_button.hand >= 0)
+                        return;
+                    float d0 = 0.0f, d1 = 0.0f;
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        d0 += (g_button.world.m[3][k] - me[k]) *
+                              (g_button.world.m[3][k] - me[k]);
+                        d1 += (mats[12 + k] - me[k]) * (mats[12 + k] - me[k]);
+                    }
+                    if (d1 >= d0)
+                        return;
+                }
+                if (g_button.instance != instance)
+                {
+                    g_button = ButtonTrack{};
+                    g_button.instance = instance;
+                    // The button: the only segment, else the smallest box
+                    // with a mesh (the moving part).
+                    float best = 1.0e30f;
+                    for (int s = 0; s < count; ++s)
+                    {
+                        const float* mn = segs[s].minimum;
+                        const float* mx = segs[s].maximum;
+                        const float v = (mx[0] - mn[0]) * (mx[1] - mn[1]) *
+                                        (mx[2] - mn[2]);
+                        static unsigned seg_reports = 0;
+                        if (seg_reports++ < 24)
+                            log("button: %s segment %d parent %d box "
+                                "(%.2f %.2f %.2f)..(%.2f %.2f %.2f) m", name,
+                                s, segs[s].parent, mn[0] / metre,
+                                mn[1] / metre, mn[2] / metre, mx[0] / metre,
+                                mx[1] / metre, mx[2] / metre);
+                        if (std::isfinite(v) && v > 0.0f &&
+                            (count == 1 || v < best))
+                        {
+                            best = v;
+                            g_button.seg = s;
+                        }
+                    }
+                    if (g_button.seg < 0)
+                        g_button.seg = 0;
+                    // Legend's is_tokyo_fireswitch is one piece (panel and
+                    // button together, user 2026-12-13): not drawn pushed.
+                    g_button.rigid = count == 1;
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        g_button.lo[k] = segs[g_button.seg].minimum[k];
+                        g_button.hi[k] = segs[g_button.seg].maximum[k];
+                    }
+                }
+                g_button.seen = now;
+                const int seg = g_button.seg;
+                g_button.world = matrix_from_floats(mats + seg * 16);
+                const Mat4& w = g_button.world;
+                if (g_button.axis < 0)
+                {
+                    // The push axis: the horizontal local axis along which
+                    // Lara stands farthest out from the box; its face
+                    // toward her is the button's face.
+                    float rel[3], local[3];
+                    for (int k = 0; k < 3; ++k)
+                        rel[k] = me[k] - w.m[3][k];
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        float axis[3] = { w.m[k][0], w.m[k][1], w.m[k][2] };
+                        const float len = normalise3(axis);
+                        local[k] = len > 1.0e-6f ? dot3(rel, axis) / len
+                                                 : 0.0f;
+                    }
+                    // User 2026-12-13: choosing the axis Lara stood
+                    // farthest out along picked the fire switch's width when
+                    // she stood to one side. The push axis is the panel's
+                    // thinnest horizontal side; its face is Lara's side.
+                    float best = 1.0e30f;
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        float axis[3] = { w.m[k][0], w.m[k][1], w.m[k][2] };
+                        const float scale = normalise3(axis);
+                        if (scale < 1.0e-6f || fabsf(axis[2]) > 0.7f)
+                            continue;
+                        const float thick = (g_button.hi[k] - g_button.lo[k]) *
+                                            scale;
+                        if (thick < best)
+                        {
+                            best = thick;
+                            g_button.axis = k;
+                            const float c = 0.5f * (g_button.lo[k] +
+                                                    g_button.hi[k]);
+                            g_button.sign = local[k] > c ? 1.0f : -1.0f;
+                        }
+                    }
+                    if (g_button.axis < 0)
+                        return;
+                    const int k = g_button.axis;
+                    g_button.travel = g_button.rigid ? 0.01f * metre
+                        : fminf(0.08f * metre, // user 2026-12-12: 8 cm
+                        0.6f * (g_button.hi[k] - g_button.lo[k]));
+                    log("button: %s segment %d, push along local %c "
+                        "(face %s, the thinnest side), travel %.3f m%s",
+                        name, seg, "xyz"[k],
+                        g_button.sign > 0.0f ? "+" : "-",
+                        g_button.travel / metre,
+                        g_button.rigid ? ", one piece: a touch fires it" : "");
+                }
+                const int k = g_button.axis;
+                float into[3] = { -g_button.sign * w.m[k][0],
+                                  -g_button.sign * w.m[k][1],
+                                  -g_button.sign * w.m[k][2] };
+                if (normalise3(into) < 1.0e-6f)
+                    return;
+                memcpy(g_button.push_world, into, sizeof(into));
+                if (!g_button.rigid && g_button.press > 1.0e-3f &&
+                    camera_first_person_active())
+                {
+                    const Mat4 shift = translation(
+                        into[0] * g_button.press, into[1] * g_button.press,
+                        into[2] * g_button.press);
+                    for (int s = 0; s < count; ++s)
+                    {
+                        bool under = false;
+                        for (int p = s, guard = 0; p >= 0 && p < count &&
+                             guard < 16; p = segs[p].parent, ++guard)
+                            if (p == seg)
+                            {
+                                under = true;
+                                break;
+                            }
+                        if (!under || g_button.saved_count >= 16)
+                            continue;
+                        const int i = g_button.saved_count++;
+                        g_button.saved_index[i] = s;
+                        memcpy(g_button.saved[i], mats + s * 16,
+                               sizeof(g_button.saved[i]));
+                        const Mat4 moved =
+                            matrix_from_floats(mats + s * 16) * shift;
+                        memcpy(mats + s * 16, &moved.m[0][0],
+                               sizeof(moved.m));
+                    }
+                    g_button.saved_mats = mats;
+                }
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER)
+            {
+                button_restore();
+            }
+        }
+
+        // A point in the button's local frame (world -> local, the matrix
+        // rows may carry scale).
+        void button_local(const float* p, float* out)
+        {
+            const Mat4& w = g_button.world;
+            float rel[3];
+            for (int k = 0; k < 3; ++k)
+                rel[k] = p[k] - w.m[3][k];
+            for (int k = 0; k < 3; ++k)
+            {
+                const float l2 = w.m[k][0] * w.m[k][0] +
+                                 w.m[k][1] * w.m[k][1] +
+                                 w.m[k][2] * w.m[k][2];
+                out[k] = l2 > 1.0e-12f
+                    ? (rel[0] * w.m[k][0] + rel[1] * w.m[k][1] +
+                       rel[2] * w.m[k][2]) / l2 : 0.0f;
+            }
+        }
+
+        void button_update()
+        {
+            const DWORD now = GetTickCount();
+            const bool pull_state =
+                g_first_person_state_vtable == kButtonPressState;
+            if (g_button.skip_until && now < g_button.skip_until &&
+                pull_state && camera_first_person_active())
+            {
+                if (lever_skip_retail_pull())
+                {
+                    g_button.skip_until = 0;
+                    log("button: retail press animation skipped -- switch "
+                        "told it is done");
+                }
+            }
+            const bool fresh = button_fresh();
+            const float metre = tune_world_scale();
+            float deepest = 0.0f;
+            int deepest_hand = -1;
+            float deepest_excess = 0.0f;
+            for (int hand = 0; hand < 2; ++hand)
+            {
+                const bool left = hand == 0;
+                Mat4 world;
+                g_recoil_bypass = true;
+                const bool posed = fresh &&
+                    first_person_controller_world_pose(left, &world);
+                g_recoil_bypass = false;
+                if (!posed || g_lever.hand == hand)
+                {
+                    g_button.zone[hand] = false;
+                    continue;
+                }
+                float fwd[3] = { world.m[2][0], world.m[2][1],
+                                 world.m[2][2] };
+                if (normalise3(fwd) < 1.0e-6f)
+                    continue;
+                float tip[3];
+                for (int k = 0; k < 3; ++k)
+                    tip[k] = world.m[3][k] + fwd[k] * 0.08f * metre;
+                float local[3];
+                button_local(tip, local);
+                const int a = g_button.axis;
+                if (g_button.rigid)
+                {
+                    // User 2026-12-13: a one-piece button (panel and button
+                    // together) just fires when a hand touches it -- the
+                    // fingertips or the palm inside its box (+3 cm).
+                    float palm[3];
+                    button_local(&world.m[3][0], palm);
+                    const float pad = 0.03f * metre;
+                    bool touch = false;
+                    for (const float* q : { (const float*)local,
+                                            (const float*)palm })
+                    {
+                        bool in = true;
+                        for (int k = 0; k < 3; ++k)
+                            if (q[k] < g_button.lo[k] - pad ||
+                                q[k] > g_button.hi[k] + pad)
+                                in = false;
+                        touch = touch || in;
+                    }
+                    if (touch && deepest_hand < 0)
+                    {
+                        deepest_hand = hand;
+                        deepest = g_button.travel;
+                    }
+                    g_button.zone[hand] = touch;
+                    continue;
+                }
+                const float margin = 0.04f * metre;
+                bool inside = true;
+                for (int k = 0; k < 3; ++k)
+                    if (k != a && (local[k] < g_button.lo[k] - margin ||
+                                   local[k] > g_button.hi[k] + margin))
+                        inside = false;
+                const float face = g_button.sign > 0.0f ? g_button.hi[a]
+                                                        : g_button.lo[a];
+                // Local units along the axis -> world units.
+                const float scale_a = sqrtf(
+                    g_button.world.m[a][0] * g_button.world.m[a][0] +
+                    g_button.world.m[a][1] * g_button.world.m[a][1] +
+                    g_button.world.m[a][2] * g_button.world.m[a][2]);
+                const float depth = (face - local[a]) * g_button.sign *
+                                    scale_a;
+                const bool in_zone = inside && depth > -0.10f * metre &&
+                    depth < g_button.travel + 0.15f * metre;
+                if (in_zone && depth > 0.0f && !g_button.zone[hand])
+                    vr_input_handhold_haptic(left);
+                g_button.zone[hand] = in_zone && depth > 0.0f;
+                if (in_zone && depth > deepest)
+                {
+                    deepest = depth;
+                    deepest_hand = hand;
+                    // A one-piece switch does not move: the hand stops at
+                    // its face while the short press still counts.
+                    deepest_excess = fmaxf(0.0f, depth - g_button.travel);
+                }
+            }
+            g_button.press = fminf(deepest, g_button.travel);
+            g_button.hand = deepest > 0.0f ? deepest_hand : -1;
+            g_button.excess = deepest_excess;
+            if (g_button.hand < 0)
+            {
+                if (g_button.fired && now >= g_button.cooldown_until)
+                    g_button.fired = false;
+                return;
+            }
+            if (!g_button.fired && g_button.press >= 0.95f * g_button.travel &&
+                now >= g_button.cooldown_until && !pull_state)
+            {
+                g_button.fired = true;
+                g_button.pulse_at = now ? now : 1;
+                g_button.cooldown_until = now + 2000;
+                g_button.skip_until = now + 1500;
+                vr_input_weapon_haptic(g_button.hand == 0, 0.7f);
+                log("button: %s by the %s hand -- interact sent",
+                    g_button.rigid ? "touched" : "pushed in",
+                    g_button.hand == 0 ? "left" : "right");
+            }
+        }
+
+        // The gripping hand's drawn pose: locked to the handle as it turns.
+        bool lever_hand_pose(int hand, Mat4* out)
+        {
+            if (g_lever.hand != hand || !lever_fresh())
+                return false;
+            *out = g_lever.grab_rel * g_lever.arm_drawn;
+            return true;
+        }
+
+        // The pushing hand stops at the bottom of the button's travel.
+        bool button_hand_pose(int hand, const Mat4& controller, Mat4* out)
+        {
+            if (g_button.hand != hand || !button_fresh() ||
+                g_button.rigid || g_button.excess <= 0.0f)
+                return false;
+            *out = controller;
+            for (int k = 0; k < 3; ++k)
+                out->m[3][k] -= g_button.push_world[k] * g_button.excess;
+            return true;
+        }
+
         void __cdecl detour_draw_instance_body(void* instance, int a2, float a3,
                                            int a4, int a5, void* model,
                                            float a7, void* colour,
@@ -16563,7 +20349,24 @@ namespace trlvr
                 {
                     grip_prompt_follow_hand(instance, model);
                     pouch_note_game_draw(instance);
+                    interact_debug_note(instance, model);
+                    lever_note_draw(instance, model);
+                    if (g_lever.instance == instance &&
+                        interact_debug_enabled())
+                    {
+                        const float h = 0.15f * tune_world_scale();
+                        const float lo[3] = { -h, -h, -h }, hi[3] = { h, h, h };
+                        Mat4 at = Mat4::identity();
+                        for (int k = 0; k < 3; ++k)
+                            at.m[3][k] = g_lever.handle[k];
+                        interact_debug_box(at, lo, hi, g_lever.used
+                            ? 0xFF909090u : g_lever.hand >= 0
+                            ? 0xFF40FF40u : 0xFFFF4040u);
+                    }
+                    button_note_draw(instance, model);
+                    forklift_note_draw(instance, model);
                 }
+                turret_research_note(instance, model);
                 // One save, in use (non-null matrices) from carry_apply to
                 // carry_restore: a draw nested inside this one is not
                 // carried rather than overwrite it. The wet-skin pass
@@ -16593,6 +20396,9 @@ namespace trlvr
                 rear_soft_prepare(instance);
                 g_draw_instance(instance, a2, a3, a4, a5, model, a7,
                                 colour, transform);
+                lever_restore();
+                button_restore();
+                forklift_restore();
                 push_restore(pushed);
                 if (carried)
                     carry_restore(&carry);
@@ -16817,6 +20623,43 @@ namespace trlvr
                 matrices + g_first_person_wrist_segment[0] * 16);
             const Mat4 right_wrist = matrix_from_floats(
                 matrices + g_first_person_wrist_segment[1] * 16);
+            // Research (ladder rungs, 2026-12-13, for the physical climb
+            // ported from the Anniversary port): on a ladder, each animated
+            // wrist's world height whenever it comes to rest (still within
+            // 0.5 cm for 12 frames), with the step from its last rest, in
+            // metres. Lara's hands rest on rungs, so the steps give the
+            // rung spacing. Capped.
+            if (g_first_person_vine_climbing &&
+                g_first_person_state_vtable == 0x00F05C80 && scale > 0.0f)
+            {
+                static float last_z[2] = { 0.0f, 0.0f };
+                static int still[2] = { 0, 0 };
+                static float rest_z[2] = { 0.0f, 0.0f };
+                static bool rested[2] = { false, false };
+                static unsigned reports = 0;
+                const Mat4* wrists[2] = { &left_wrist, &right_wrist };
+                for (int w = 0; w < 2; ++w)
+                {
+                    const float z = wrists[w]->m[3][2];
+                    if (!std::isfinite(z))
+                        continue;
+                    still[w] = fabsf(z - last_z[w]) < 0.005f * scale
+                        ? still[w] + 1 : 0;
+                    last_z[w] = z;
+                    if (still[w] == 12 && reports < 120 &&
+                        (!rested[w] || fabsf(z - rest_z[w]) > 0.03f * scale))
+                    {
+                        ++reports;
+                        research_log("research: ladder %s wrist rests at z %.1f "
+                            "(%+.3f m from its last rest; other wrist "
+                            "%+.3f m)", w ? "right" : "left", z,
+                            rested[w] ? (z - rest_z[w]) / scale : 0.0f,
+                            (wrists[1 - w]->m[3][2] - z) / scale);
+                        rest_z[w] = z;
+                        rested[w] = true;
+                    }
+                }
+            }
             HandholdBox box{};
             box.valid = config().gesture_controls && scale > 0.0f &&
                 (g_first_person_ledge_hanging ||
@@ -17095,6 +20938,57 @@ namespace trlvr
                         inside_grip)
                     {
                         grip.world_pose = controllers[hand];
+                        grip.snap[0] = grip.snap[1] = grip.snap[2] = 0.0f;
+                        // Ladder: the hand goes onto the nearest rung. Her
+                        // animation holds rungs, so her animated wrist (or
+                        // the other hand, already on a rung) is a rung's
+                        // height; rungs repeat every ladder_rung_spacing.
+                        // The hand is also put at her animated hand's depth
+                        // (on the ladder's face) and kept within its width.
+                        const float rung = ladder_rung_spacing() * scale;
+                        if (first_person_on_ladder() && box.valid &&
+                            rung > 0.0f)
+                        {
+                            const LedgeHandGrip& other =
+                                g_ledge_hand_grip[1 - hand];
+                            const float origin = other.held
+                                ? other.world_pose.m[3][2]
+                                : original_wrist.m[3][2];
+                            float* p = &grip.world_pose.m[3][0];
+                            const float raw_z = p[2];
+                            const float steps =
+                                floorf((raw_z - origin) / rung + 0.5f);
+                            p[2] = origin + steps * rung;
+                            const float off[2] = {
+                                p[0] - original_wrist.m[3][0],
+                                p[1] - original_wrist.m[3][1] };
+                            const float depth = off[0] * box.depth[0] +
+                                                off[1] * box.depth[1];
+                            p[0] -= depth * box.depth[0];
+                            p[1] -= depth * box.depth[1];
+                            const float half_width = 0.22f * scale;
+                            const float side =
+                                (p[0] - box.centre[0]) * box.along[0] +
+                                (p[1] - box.centre[1]) * box.along[1];
+                            const float clamped = fmaxf(-half_width,
+                                fminf(half_width, side));
+                            p[0] += (clamped - side) * box.along[0];
+                            p[1] += (clamped - side) * box.along[1];
+                            for (int k = 0; k < 3; ++k)
+                                grip.snap[k] = p[k] -
+                                    controllers[hand].m[3][k];
+                            static int snaps_logged = 0;
+                            if (snaps_logged++ < 40)
+                                log("first-person: %s hand on ladder rung "
+                                    "%+.0f from the %s (moved %+.3f m up, "
+                                    "%+.3f m onto the face, %+.3f m "
+                                    "sideways)",
+                                    hand == 0 ? "left" : "right", steps,
+                                    other.held ? "other hand"
+                                               : "animated hand",
+                                    (p[2] - raw_z) / scale, -depth / scale,
+                                    (clamped - side) / scale);
+                        }
                         grip.tangent[0] = box.along[0];
                         grip.tangent[1] = box.along[1];
                         grip.held = true;
@@ -17138,9 +21032,14 @@ namespace trlvr
                             scale > 0.0f ? components[2] / scale : 0.0f,
                             scale > 0.0f ? box.half_up / scale : 0.0f);
                 }
+                Mat4 button_pose;
+                const bool on_button = !grip.held &&
+                    (lever_hand_pose(hand, &button_pose) ||
+                     button_hand_pose(hand, controllers[hand], &button_pose));
                 const Mat4 delta = first_person_hand_delta(
                     hand, original_wrist,
-                    grip.held ? grip.world_pose : controllers[hand]);
+                    grip.held ? grip.world_pose
+                    : on_button ? button_pose : controllers[hand]);
                 body_hand_delta[hand] = delta;
                 g_fp_hand_delta[hand] = delta;
                 g_fp_hand_delta_tick[hand] = GetTickCount();
@@ -17915,6 +21814,49 @@ namespace trlvr
                 const int sector = fabsf(stick[0]) > fabsf(stick[1])
                     ? (stick[0] < 0.0f ? 1 : 3)
                     : (stick[1] < 0.0f ? 0 : 2);
+                // Ladder / vine (user 2026-12-13, as in the Anniversary
+                // port): retail's GetZDir (0x00564C90) outside control mode
+                // 3 is Lara's yaw ([0x010E537C]+0x38) + filtered+0x11C (a
+                // camera offset that is stale in first person and flips
+                // with the view's pitch) + stickZDir, so forward on a
+                // ladder stepped her off it or climbed down. Make the
+                // direction relative to Lara: forward climbs up, back
+                // climbs down, left / right go to her left / right.
+                // Ledges too (user 2026-12-13: on a free-hanging ledge the
+                // shimmy keys did nothing -- with the view turned 50 deg
+                // off the wall, camera-relative "right" was not along it).
+                // Ledges only while the hands make the keys: the stick (and
+                // a jump with it) stays camera-relative, so a jump goes
+                // where she looks (user 2026-12-13).
+                if (g_first_person_vine_climbing ||
+                    (g_first_person_ledge_hanging &&
+                     !g_first_person_bar_hanging &&
+                     vr_input_ledge_hand_keys()))
+                {
+                    const float lara_yaw = *reinterpret_cast<const float*>(
+                        static_cast<const unsigned char*>(
+                            g_first_person_instance) + kOffInstanceHeading);
+                    if (std::isfinite(lara_yaw))
+                    {
+                        const bool vertical = sector == 0 || sector == 2;
+                        const float delta = !vertical ? stick[3]
+                            : sector == 0 ? 0.0f : 3.14159265f;
+                        stick[2] = wrap_heading(lara_yaw + delta);
+                        stick[4] = delta;
+                        bearing = delta;
+                        stick[0x11C / 4] = delta - stick[3];
+                        static int reported = -1;
+                        if (reported != sector)
+                        {
+                            reported = sector;
+                            static const char* const kNames[4] = {
+                                "up", "left", "down", "right" };
+                            log("first-person: climbing %s -- direction set "
+                                "relative to Lara (zDelta %.0f deg)",
+                                kNames[sector], delta * 57.2957795f);
+                        }
+                    }
+                }
                 unsigned char* player =
                     *reinterpret_cast<unsigned char**>(0x0111713C);
                 const int control_mode = int(*reinterpret_cast<signed char*>(
@@ -18172,6 +22114,39 @@ namespace trlvr
                     g_first_person_turn_sign);
             }
 
+            // Forklift (user 2026-12-13: "when turning we don't rotate with
+            // the vehicle", so the sticks swung away from the hands and
+            // turned it further): the view turns with Lara while she
+            // drives it.
+            {
+                static bool had = false;
+                static float last = 0.0f;
+                bool ok = false;
+                if (g_bike.riding && g_bike.forklift &&
+                    g_first_person_instance)
+                {
+                    __try
+                    {
+                        const float h = *reinterpret_cast<float*>(
+                            static_cast<unsigned char*>(
+                                g_first_person_instance) +
+                            kOffInstanceHeading);
+                        if (std::isfinite(h))
+                        {
+                            if (had)
+                                g_first_person_base_heading = wrap_heading(
+                                    g_first_person_base_heading +
+                                    wrap_pi(h - last));
+                            last = h;
+                            ok = true;
+                        }
+                    }
+                    __except(EXCEPTION_EXECUTE_HANDLER) {}
+                }
+                if (ok && !had)
+                    log("forklift: the view turns with the forklift");
+                had = ok;
+            }
             const float hmd_heading = first_person_hmd_heading();
             // Lara's steering and jump animations can rewrite the engine
             // heading by more than 180 degrees. First person keeps its own
@@ -19101,6 +23076,7 @@ namespace trlvr
                     first_person_traversal_probe(lara);
                 climb_anim_watch(lara, probe.state_vtable,
                                  probe.precarious, false);
+                // research only (release 1.2.3): player_state_research(lara, probe);
             }
             const int mode = camera_third_person_mode();
             Mat4 unscaled = retail;
@@ -19647,6 +23623,22 @@ namespace trlvr
                 g_first_person_traversal == TraversalGround &&
                 !g_first_person_ledge_hanging && !g_first_person_bar_hanging &&
                 !g_first_person_vine_climbing && !lara_airborne(lara);
+            // Mounted gun (user 2026-12-13: leaning out to reach the far
+            // angles pushed the view back): no room-scale walk (its keys
+            // turn the gun), no lean stop against the gun, and no settle
+            // back onto her -- the lean is free.
+            if (eligible && lara_on_turret())
+            {
+                g_room_request_valid = false;
+                g_room_walking = false;
+                static bool said = false;
+                if (!said)
+                {
+                    said = true;
+                    log("roomscale: on the mounted gun -- free lean, no walk");
+                }
+                return;
+            }
             if (!eligible)
             {
                 // Climbing, hanging, swimming, jumping: the view settles back
@@ -24167,6 +28159,34 @@ namespace trlvr
     // god_zone_debug wireframes (camera_board_pluck_update): the grab zones
     // as head-space segments with a colour each, appended to the rear's in
     // vr_submit. Fresh for 2 frames.
+    int camera_interact_debug_lines(float (*seg)[6], unsigned* colours,
+                                    int max_segments)
+    {
+        const InteractDebug& z = g_interact_debug;
+        if (!seg || !colours || max_segments < 1 || !g_first_person_active ||
+            z.count <= 0 || g_present_count - z.frame > 2)
+            return 0;
+        Mat4 camera_to_world;
+        memcpy(&camera_to_world.m[0][0],
+               static_cast<const unsigned char*>(kMainCamera) +
+                   kOffCwTransform, sizeof(camera_to_world.m));
+        const Mat4 world_to_head = rigid_inverse(camera_to_world);
+        const int n = z.count < max_segments ? z.count : max_segments;
+        for (int i = 0; i < n; ++i)
+        {
+            for (int e = 0; e < 2; ++e)
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    float v = world_to_head.m[3][axis];
+                    for (int k = 0; k < 3; ++k)
+                        v += z.seg[i][e * 3 + k] * world_to_head.m[k][axis];
+                    seg[i][e * 3 + axis] = v;
+                }
+            colours[i] = z.colour[i];
+        }
+        return n;
+    }
+
     int camera_zone_debug_lines(float (*seg)[6], unsigned* colours,
                                 int max_segments)
     {
@@ -24213,6 +28233,59 @@ namespace trlvr
     bool camera_first_person_active()
     {
         return g_first_person_active;
+    }
+
+    int camera_throwable_item()
+    {
+        // The level's throwable (user 2026-12-12: Lara had flares and no
+        // grenades, yet the grenade showed). The grenade slot (+0x400) was
+        // empty in the flare level, so the player data's instance
+        // pointers near it are scanned for a flare (g_flare...) or a
+        // grenade; re-checked twice a second, logged on change.
+        static DWORD checked_at = 0;
+        static int kind = 0;
+        static int last_offset = -2;
+        const DWORD now = GetTickCount();
+        if (checked_at && now - checked_at < 500)
+            return kind;
+        checked_at = now;
+        int found = -1, found_kind = 0;
+        const char* found_name = "";
+        __try
+        {
+            const unsigned char* player =
+                *reinterpret_cast<unsigned char* const*>(0x0111713C);
+            for (int off = 0x300; player && off <= 0x500 && found < 0;
+                 off += 4)
+            {
+                const void* inst = *reinterpret_cast<const void* const*>(
+                    player + off);
+                if (!inst || reinterpret_cast<uintptr_t>(inst) < 0x10000)
+                    continue;
+                const char* name = instance_name(inst);
+                if (strstr(name, "flare") && !strstr(name, "thrown"))
+                    found = off, found_kind = 2, found_name = name;
+                else if (strstr(name, "grenade") && !strstr(name, "thrown"))
+                    found = off, found_kind = 0, found_name = name;
+            }
+        }
+        __except(EXCEPTION_EXECUTE_HANDLER)
+        {
+            found = -1;
+        }
+        kind = found >= 0 ? found_kind : 0;
+        if (found != last_offset)
+        {
+            last_offset = found;
+            if (found >= 0)
+                log("pouch models: the throwable pouch holds %s (%s at "
+                    "player data +0x%X)", kind == 2 ? "flares" : "grenades",
+                    found_name, found);
+            else
+                log("pouch models: no flare or grenade instance in the "
+                    "player data (+0x300..+0x500); the grenade shows");
+        }
+        return kind;
     }
 
     bool camera_pouch_model_shown(int item)
@@ -24468,6 +28541,123 @@ namespace trlvr
               GetTickCount() - g_gameplay_gun.tick <= 250));
     }
 
+    // Forklift tank sticks -> W/A/S/D (bit 0 W, 1 A, 2 S, 3 D); false when
+    // not driving it with a hand on a stick.
+    bool camera_forklift_keys(unsigned* mask)
+    {
+        if (!g_bike.riding || !g_bike.forklift ||
+            (!g_bike.bar[0].held && !g_bike.bar[1].held))
+            return false;
+        const float l = g_bike.bar[0].lever, r = g_bike.bar[1].lever;
+        // Each stick forward / centre / back (user 2026-12-13: the averaged
+        // mix stopped on a half-pushed tank turn). Tank: both forward W,
+        // both back S, left forward + right back D, the reverse A; one
+        // stick alone arcs (left forward W+D, right forward W+A, left back
+        // S+A, right back S+D).
+        // The game turns only while moving (user 2026-12-13: opposite
+        // sticks sent D alone and the forklift stopped), so a
+        // counter-rotation drives forward while turning, as one stick does.
+        // Dead zone (user 2026-12-13: "a larger zero point"): half the
+        // stick's tilt, 10 of its 20 deg, before it drives.
+        const float dead = 0.5f;
+        const int sl = l > dead ? 1 : l < -dead ? -1 : 0;
+        const int sr = r > dead ? 1 : r < -dead ? -1 : 0;
+        unsigned m = 0;
+        if (sl == 1 && sr == 1) m = 1u;
+        else if (sl == -1 && sr == -1) m = 4u;
+        else if (sl == 1 && sr == -1) m = 1u | 8u;
+        else if (sl == -1 && sr == 1) m = 1u | 2u;
+        else if (sl == 1) m = 1u | 8u;
+        else if (sr == 1) m = 1u | 2u;
+        else if (sl == -1) m = 4u | 2u;
+        else if (sr == -1) m = 4u | 8u;
+        if (m != (unsigned)g_bike.forklift_dir)
+        {
+            g_bike.forklift_dir = (int)m;
+            static unsigned reports = 0;
+            if (reports++ < 200)
+                log("forklift: sticks left %+.2f right %+.2f -> %s%s%s%s",
+                    l, r, m & 1 ? "W" : "", m & 2 ? "A" : "",
+                    m & 4 ? "S" : "", m & 8 ? "D" : "");
+        }
+        *mask = m;
+        return true;
+    }
+
+    // The mounted gun: the hands' aim as W/A/S/D (bit 0 W, 1 A, 2 S, 3 D).
+    bool camera_turret_keys(unsigned* mask)
+    {
+        if (!g_bike.riding || !g_bike.turret || !g_turret_aim.grabbed)
+            return false;
+        *mask = g_turret_aim.mask;
+        return true;
+    }
+
+    // A sword swing (Excalibur drawn, first person): either controller
+    // moving faster than 1.8 m/s for two samples; one 120 ms Fire pulse,
+    // then 0.6 s before the next.
+    bool camera_sword_swing_pulse()
+    {
+        static LARGE_INTEGER freq{}, last{};
+        static float prev[2][3]{};
+        static bool have = false;
+        static int fast = 0;
+        static DWORD pulse_at = 0, ready_at = 0;
+        static unsigned swings = 0;
+        const DWORD now = GetTickCount();
+        if (pulse_at && now - pulse_at <= 120)
+            return true;
+        if (!g_first_person_active || !excalibur_held())
+        {
+            have = false;
+            fast = 0;
+            return false;
+        }
+        LARGE_INTEGER t{};
+        QueryPerformanceCounter(&t);
+        if (!freq.QuadPart)
+            QueryPerformanceFrequency(&freq);
+        float pos[2][3], rot[9];
+        if (!vr_controller_tracking_pose(true, pos[0], rot) ||
+            !vr_controller_tracking_pose(false, pos[1], rot))
+        {
+            have = false;
+            return false;
+        }
+        const float dt = have ? float(t.QuadPart - last.QuadPart) /
+                                float(freq.QuadPart) : 0.0f;
+        if (have && dt < 0.004f)
+            return false;           // same frame
+        float speed = 0.0f;
+        if (have && dt > 0.0f && dt < 0.1f)
+            for (int h = 0; h < 2; ++h)
+            {
+                float d2 = 0.0f;
+                for (int k = 0; k < 3; ++k)
+                    d2 += (pos[h][k] - prev[h][k]) * (pos[h][k] - prev[h][k]);
+                speed = fmaxf(speed, sqrtf(d2) / dt);
+            }
+        memcpy(prev, pos, sizeof(prev));
+        last = t;
+        have = true;
+        fast = speed > 1.8f ? fast + 1 : 0;
+        if (fast >= 2 && now >= ready_at)
+        {
+            fast = 0;
+            pulse_at = now;
+            ready_at = now + 600;
+            if (swings++ < 30)
+                log("sword: swing at %.1f m/s -- attack", speed);
+            return true;
+        }
+        return false;
+    }
+
+    bool camera_on_turret()
+    {
+        return lara_on_turret();
+    }
+
     bool camera_bike_grip_claims(bool left)
     {
         const BikeBar& b = g_bike.bar[left ? 0 : 1];
@@ -24506,6 +28696,25 @@ namespace trlvr
         // reaching for the foregrip must still not holster or grab gear.
         return g_two_hand.engaged ||
                (g_two_hand.zone_tick && now - g_two_hand.zone_tick <= 150);
+    }
+
+    // A hand pushed a physical button in fully: one interact press.
+    bool camera_first_person_button_pulse()
+    {
+        const DWORD now = GetTickCount();
+        return g_first_person_active &&
+               ((g_button.pulse_at && now - g_button.pulse_at <= 150) ||
+                (g_lever.pulse_at && now - g_lever.pulse_at <= 150) ||
+                (g_turret_dismount_at &&
+                 now - g_turret_dismount_at <= 150));
+    }
+
+    bool camera_lever_grip_claims(bool left)
+    {
+        if (!g_first_person_active)
+            return false;
+        const int hand = left ? 0 : 1;
+        return g_lever.hand == hand || (g_lever.zone[hand] && lever_fresh());
     }
 
     bool camera_first_person_secure_grip_pulse()
@@ -24623,6 +28832,34 @@ namespace trlvr
             vr_hand_calibration_active())
             return false;
         const bool first_person = camera_first_person_active();
+        // Mounted gun (user 2026-12-13: the reticle was not where it
+        // fires): along the barrel, 40 m out; the game's own head-locked
+        // turret reticle is hidden (ui_space).
+        float barrel[3];
+        if (first_person && turret_barrel(barrel, nullptr))
+        {
+            float world_point[3];
+            for (int k = 0; k < 3; ++k)
+                world_point[k] = g_turret_gun.m[3][k] +
+                    barrel[k] * 40.0f * tune_world_scale();
+            Mat4 camera_to_world;
+            memcpy(&camera_to_world.m[0][0],
+                   static_cast<const unsigned char*>(kMainCamera) +
+                       kOffCwTransform, sizeof(camera_to_world.m));
+            const Mat4 world_to_head = rigid_inverse(camera_to_world);
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                float value = world_to_head.m[3][axis];
+                for (int row = 0; row < 3; ++row)
+                    value += world_point[row] * world_to_head.m[row][axis];
+                if (!std::isfinite(value))
+                    return false;
+                head_point[axis] = value;
+            }
+            if (style)
+                *style = 1;
+            return head_point[2] > 1.0f;
+        }
         // Retail combat state can outlive the holster (it only gates its
         // own reticle). With immersive holsters, the drawn guns decide.
         if (first_person && config().gesture_controls &&
@@ -25028,6 +29265,27 @@ namespace trlvr
         g_instance_cost_count = 0;
     }
 
+    bool camera_first_person_ledge_fast()
+    {
+        return g_first_person_active && g_ledge_drive && g_ledge_drive_fast;
+    }
+
+    bool camera_first_person_ledge_drive(int* lateral, bool* up)
+    {
+        if (lateral)
+            *lateral = g_ledge_drive_lateral;
+        if (up)
+            *up = g_ledge_drive_up;
+        return g_first_person_active && g_ledge_drive;
+    }
+
+    bool camera_first_person_ladder_drive(int* direction)
+    {
+        if (direction)
+            *direction = g_ladder_key_dir;
+        return g_first_person_active && g_ladder_drive;
+    }
+
     bool camera_first_person_free_pole()
     {
         return g_first_person_active && g_first_person_vine_climbing &&
@@ -25086,12 +29344,26 @@ namespace trlvr
             if (!first_person_controller_world_pose(hand == 0,
                                                     &controller))
                 continue;
-            const float dx = grip.world_pose.m[3][0] -
-                             controller.m[3][0];
-            const float dy = grip.world_pose.m[3][1] -
-                             controller.m[3][1];
-            const float dz = grip.world_pose.m[3][2] -
-                             controller.m[3][2];
+            // Physical ledge view: the view (and so the controller's world
+            // pose) follows the gripping hand, which hid the pull (log
+            // 2026-12-13: "ledge pull +0.00 m"). Measure the hand without
+            // that shift: its pull relative to Lara herself.
+            float shift[3] = { 0.0f, 0.0f, 0.0f };
+            if (g_first_person_ledge_hanging && !g_first_person_bar_hanging &&
+                std::isfinite(g_ladder_offset[0]) &&
+                std::isfinite(g_ladder_offset[1]) &&
+                std::isfinite(g_ladder_lead))
+            {
+                shift[0] = g_ladder_offset[0];
+                shift[1] = g_ladder_offset[1];
+                shift[2] = g_ladder_lead;
+            }
+            const float dx = grip.world_pose.m[3][0] - grip.snap[0] -
+                             (controller.m[3][0] - shift[0]);
+            const float dy = grip.world_pose.m[3][1] - grip.snap[1] -
+                             (controller.m[3][1] - shift[1]);
+            const float dz = grip.world_pose.m[3][2] - grip.snap[2] -
+                             (controller.m[3][2] - shift[2]);
             // The live direction starts as the grab-time one and follows
             // the hold's axis frame to frame, keeping its sign by
             // continuity (round a 90-degree corner the grab-time direction

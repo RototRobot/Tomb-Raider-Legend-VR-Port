@@ -50,6 +50,9 @@ copy /y "!ROOT!third_party\openxr\bin\win32\openxr_loader.dll" "!MAIN!\openxr_lo
 copy /y "!ROOT!third_party\openvr\bin\win32\openvr_api.dll" "!MAIN!\openvr_api.dll" >nul
 copy /y "!ROOT!input\actions.json"                      "!MAIN!\trlvr_actions.json" >nul
 for %%F in ("!ROOT!input\bindings_*.json") do copy /y "%%~F" "!MAIN!\%%~nxF" >nul
+rem Pouch item models (grenade, medipack, flare) drawn in first person.
+if not exist "!MAIN!\trlvr_models" mkdir "!MAIN!\trlvr_models"
+for %%F in ("!ROOT!extras\models\*.travrmesh") do copy /y "%%~F" "!MAIN!\trlvr_models\%%~nxF" >nul
 copy /y "!ROOT!release\READ ME FIRST.txt"               "!DEST!\READ ME FIRST.txt" >nul
 copy /y "!ROOT!release\VR CONTROLLER BINDINGS.txt"      "!DEST!\VR CONTROLLER BINDINGS.txt" >nul
 

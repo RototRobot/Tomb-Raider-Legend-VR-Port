@@ -1,5 +1,5 @@
 ================================================================
-  Tomb Raider: Legend  --  VR mod                    VERSION 1.2.1
+  Tomb Raider: Legend  --  VR mod                    VERSION 1.2.3
 ================================================================
 
 Please report anything that goes wrong (see REPORTING PROBLEMS at the end)
@@ -15,6 +15,34 @@ WHAT YOU NEED
 
 The original game files are not modified. The mod adds files beside trl.exe,
 and its launcher writes a separate patched copy named trl_vr.exe.
+
+
+NEW IN 1.2.3  (first person)
+-------------
+  * Physical climbing on ladders, ledges and vines: your view hangs from
+    the hand that is gripping, and Lara climbs or shimmies to catch up.
+    On a ledge she moves the way your hands pull; pull down firmly with
+    both hands to climb up. ladder_climb / ledge_climb = stroke ([controls])
+    bring back the older controls.
+  * Levers: grab the handle and pull it through. Buttons: push them, or
+    just touch one-piece switches.
+  * Mounted guns: grab the handles and aim with your hands and by leaning;
+    the trigger fires; let go of the handles to get off.
+  * Forklift: each hand works its own stick, like a tank.
+  * Excalibur (final fight): aims where you look, and a real swing attacks.
+  * The flare pouch shows a flare. Arms reach a little further (arm
+    stretch 1.5) and the forearm twists with your wrist.
+  * Fixed: the view lurching when walking backwards; Lara's body twisted in
+    free fall; gripping at a hip with no guns brought up the crosshair.
+
+
+NEW IN 1.2.2
+------------
+  * Gamepad support for the VR features: click the left stick to switch
+    view; hold it 1 s to open or close the settings panel, which the
+    pad can then work. The pad's right stick turns the board view too.
+  * Rumble goes to whichever you used last: the gamepad or the VR
+    controllers (the gamepad did not vibrate before).
 
 
 NEW IN 1.2.1
@@ -202,12 +230,17 @@ You then see through Lara's eyes with your own tracked hands:
   * Pistols: reach to a hip and lift to draw; hold the gun back at the hip to
     holster. Reach over a shoulder and grip to swap to the long gun.
   * Gear: grapple, binoculars and light hang on your belt -- grab them with
-    either hand. Grenades/flares and medipacks sit in pouches, shown as the
-    game's own models while you carry any.
-  * Climbing: grip a ledge, vine, chain or bar with your hands and pull your
-    body along it. Pull down with both hands to climb up onto a ledge.
-    Alternate hands quickly to shimmy fast. One-hand catches: grab the hold
-    (or set auto_secure_catch = bars or all to have them secured for you).
+    either hand. Grenades/flares and medipacks sit in pouches, shown as
+    models while you carry any.
+  * Climbing: grip a ladder, ledge or vine and your view hangs from your
+    hand -- pull and Lara climbs or shimmies to catch up. Pull down firmly
+    with both hands to climb up onto a ledge. On chains and bars, pull
+    yourself along and alternate hands quickly to go fast. One-hand
+    catches: grab the hold (or set auto_secure_catch = bars or all to have
+    them secured for you).
+  * Levers, buttons, mounted guns and the forklift work with your hands:
+    pull levers through, push buttons, grab a mounted gun's handles to aim
+    it (let go to get off), and work the forklift's two sticks.
   * Crouch for real to crouch. Jumping off a chain goes where you look.
   * Pause menu > "VR Settings" (the old Display menu). Each entry changes a
     VR option on the spot and saves it to trlvr.ini:
@@ -303,6 +336,11 @@ open SteamVR > Settings > Controllers > Manage Controller Bindings and pick
 the supplied one. Under OpenXR the bindings are built into the mod.
 
 Keyboard: F1 resets and recentres the view. The game's own keys still work.
+
+Gamepad (Xbox-style): the game reads it as usual. In addition, click the
+left stick to switch view, and hold it 1 s to open or close the settings
+panel (the pad works it while open). The right stick also turns the
+first-person and board views.
 
 
 ------------------------------------------------------------

@@ -145,7 +145,7 @@ namespace trlvr
         // Full body: how much her arms may lengthen to reach a controller
         // past her reach, with a small shoulder reach first. 1 = off, the
         // gap opens at the wrist. 1..2.
-        float first_person_arm_stretch = 1.0f;
+        float first_person_arm_stretch = 1.5f;
         // 2: hands hang off SteamVR's grip pose (palm pivot, controller-local
         // tuning, left = mirror of right). 1: the original raw-pose model.
         int hand_model = 2;

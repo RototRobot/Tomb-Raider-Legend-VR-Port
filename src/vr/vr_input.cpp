@@ -64,7 +64,7 @@
 #include <cstring>
 #include <cwchar>
 #include <windows.h>
-#include <xinput.h>     // XINPUT_GAMEPAD_* bits for the overlay's pad only
+#include <xinput.h>     // types only; XInputGetState is loaded at run time
 
 namespace trlvr
 {
@@ -212,6 +212,7 @@ namespace trlvr
         DWORD g_ledge_jump_until = 0;
         bool g_vine_pull_up = false;
         bool g_vine_pull_down = false;
+        DWORD g_ledge_hand_keys_at = 0;   // ledge shimmy keys from the hands
         bool g_vine_pull_left = false;
         bool g_vine_pull_right = false;
         int g_last_vine_pull_dir = 0;
@@ -487,6 +488,7 @@ namespace trlvr
         bool     g_holster_inside[2] = { false, false };
         bool     g_holster_grip_was[2] = { false, false };
         bool     g_holster_grip_consumed[2] = { false, false };
+        bool left_hand_at_chest();
         int      g_pistol_draw_hand = -1;
         ULONGLONG g_pistol_drawn_at = 0;
         unsigned g_holster_reports[2] = { 0, 0 };
@@ -504,14 +506,20 @@ namespace trlvr
         const float kGrenadePouch[3] = { 0.0f, -0.42f, 0.06f };
         // Right chest (moved from the left; the light took that spot).
         const float kMedipackPouch[3] = { 0.13f, -0.25f, 0.03f };
+        // Pouch items: 0 grenade, 1 medipack, 2 flare. The flare shares
+        // the grenade's pouch (user 2026-12-12): a level gives Lara one or
+        // the other (camera_throwable_item), and K throws whichever it is.
+        TuneGear pouch_gear(int item)
+        {
+            return item == 1 ? TuneGearMedipack : TuneGearGrenade;
+        }
 
         // A pouch's point: saved by the holster setup, else the default.
         void pouch_point(int item, float out[3])
         {
-            if (tune_gear_position(item == 0 ? TuneGearGrenade
-                                             : TuneGearMedipack, out))
+            if (tune_gear_position(pouch_gear(item), out))
                 return;
-            const float* p = item == 0 ? kGrenadePouch : kMedipackPouch;
+            const float* p = item == 1 ? kMedipackPouch : kGrenadePouch;
             out[0] = p[0];
             out[1] = p[1];
             out[2] = p[2];
@@ -519,7 +527,10 @@ namespace trlvr
         const float kMouth[3] = { 0.0f, -0.09f, 0.07f };
         const float kPouchRadius = 0.09f;
         const float kMouthRadius = 0.13f;
+        // The hand holding a throwable (grenade or flare: one at a time)
+        // and which pouch it came from (0 grenade, 2 flare).
         int      g_grenade_hand = -1;
+        int      g_throwable_item = 0;
         int      g_medipack_hand = -1;
         float    g_grenade_start_forward = 0.0f;
         float    g_grenade_fast_speed = 0.0f;
@@ -1051,7 +1062,8 @@ namespace trlvr
                 if (g_grenade_hand >= 0)
                 {
                     g_grenade_hand = -1;
-                    log("controls: grenade/flare put back (%s)", why);
+                    log("controls: %s put back (%s)",
+                        g_throwable_item == 2 ? "flare" : "grenade", why);
                 }
                 if (g_medipack_hand >= 0)
                 {
@@ -1073,7 +1085,8 @@ namespace trlvr
                 // The free hand at the long gun's fore-end: its grip holds
                 // the gun, not the holster, belt items or grapple.
                 if (camera_two_hand_grip_claims(left) ||
-                    camera_bike_grip_claims(left))
+                    camera_bike_grip_claims(left) ||
+                    camera_lever_grip_claims(left))
                 {
                     if (grip)
                         g_holster_grip_consumed[hand] = true;
@@ -1105,7 +1118,12 @@ namespace trlvr
                                        hand == g_medipack_hand;
                     // Pouch items: the hips only (the shoulder zone is
                     // close to the mouth, where a medipack is used).
-                    if (holding && (grip_pressed || pouch) &&
+                    // A held pouch item no longer swaps itself for a gun
+                    // when the hand passes a holster (user 2026-12-10, from
+                    // the Anniversary port: one object at a time); its grip
+                    // stays down, so no new press can happen until it is
+                    // put back, thrown or used.
+                    if (holding && grip_pressed && !pouch &&
                         ((!pouch && in_shoulder_zone(right, up, forward)) ||
                          vr_gesture_in_holster_zone(left, right, up, forward,
                                                     &zone)))
@@ -1144,8 +1162,9 @@ namespace trlvr
                         g_grenade_hand = -1;
                         if (g_grenade_throw_pulse)
                             vr_input_weapon_haptic(left, 0.6f);
-                        log("controls: grenade/flare %s (forward %.2f m, "
+                        log("controls: %s %s (forward %.2f m, "
                             "travel %.2f m, recent speed %.2f m/s)",
+                            g_throwable_item == 2 ? "flare" : "grenade",
                             g_grenade_throw_pulse ? "thrown"
                                                   : "put back",
                             forward, travel, recent);
@@ -1176,20 +1195,27 @@ namespace trlvr
                     float grenade_pouch[3], medipack_pouch[3];
                     pouch_point(0, grenade_pouch);
                     pouch_point(1, medipack_pouch);
-                    if (near_point(grenade_pouch, right, up, forward,
+                    // The throwable pouch: a grenade or a flare, whichever
+                    // this level gives Lara; one held at a time.
+                    if (g_grenade_hand < 0 &&
+                        near_point(grenade_pouch, right, up, forward,
                                    kPouchRadius))
                     {
+                        const int throwable = camera_throwable_item();
                         g_grenade_hand = hand;
+                        g_throwable_item = throwable;
                         g_grenade_start_forward = forward;
                         g_grenade_fast_at = 0;
                         g_grenade_fast_speed = 0.0f;
                         g_holster_grip_consumed[hand] = true;
                         vr_input_handhold_haptic(left);
-                        log("controls: %s hand took a grenade/flare from the "
-                            "chest pouch", left ? "left" : "right");
+                        log("controls: %s hand took a %s from its pouch",
+                            left ? "left" : "right",
+                            throwable == 2 ? "flare" : "grenade");
                         continue;
                     }
-                    if (near_point(medipack_pouch, right, up, forward,
+                    if (g_medipack_hand < 0 &&
+                        near_point(medipack_pouch, right, up, forward,
                                    kPouchRadius))
                     {
                         g_medipack_hand = hand;
@@ -1465,6 +1491,28 @@ namespace trlvr
                         left ? "left" : "right", right, up, forward);
                 if (!inside || !grip_pressed)
                     continue;
+                // A left grip in the chest-light ball as well: the light
+                // wins (user 2026-12-12: a high left holster took a left
+                // chest grab and drew the guns).
+                if (left && left_hand_at_chest())
+                {
+                    log("controls: left grip in the hip and chest-light zones; "
+                        "left to the light");
+                    continue;
+                }
+                // Nothing to draw (levels without pistols): leave the grip
+                // unclaimed instead of entering combat with no gun, which
+                // showed the crosshair (user 2026-12-12).
+                if (!g_holster_drawn[0] && !g_holster_drawn[1] &&
+                    find_weapon_slot(WeaponPistols) < 0 &&
+                    find_weapon_slot(WeaponLong) < 0)
+                {
+                    static unsigned no_gun_reports = 0;
+                    if (no_gun_reports++ < 8)
+                        log("controls: %s hip grip -- Lara has no pistols "
+                            "here; nothing drawn", left ? "left" : "right");
+                    continue;
+                }
                 g_holster_grip_consumed[hand] = true;
                 if (toggled_this_frame)
                     continue;
@@ -2000,74 +2048,142 @@ namespace trlvr
             return h > 0 && h <= kLogicalCount && g_logical[h - 1];
         }
 
-        // A real gamepad's right stick, for first-person turning when the
-        // VR look stick is idle (user 2026-10-12: playing with a gamepad
-        // and immersive controls off, the view would not turn -- the game
-        // reads the pad itself, but in first person the mod owns the view's
-        // turn). XInput is loaded on first use; 0 when there is no pad.
-        float gamepad_right_stick_x()
+        // A real gamepad (XInput). The game reads the pad itself; the mod
+        // reads it too, once a frame (gamepad_poll), for what only the mod
+        // does: the first-person and board turn (user 2026-10-12, 12-08),
+        // the view switch and the settings panel on the left stick click
+        // (12-08), and the game's rumble when the pad is what you play with
+        // (12-08). XInput is loaded at run time; nothing is linked.
+        typedef DWORD(WINAPI* PFN_XInputGetState)(DWORD, XINPUT_STATE*);
+        typedef DWORD(WINAPI* PFN_XInputSetState)(DWORD, XINPUT_VIBRATION*);
+        PFN_XInputGetState g_xi_get = nullptr;
+        PFN_XInputSetState g_xi_set = nullptr;
+        bool g_xi_tried = false;
+        bool g_pad_have = false;
+        DWORD g_pad_slot = 0;
+        XINPUT_STATE g_pad_state{};
+        ULONGLONG g_pad_retry_at = 0;
+        // When each input was last used, for the rumble.
+        ULONGLONG g_pad_used_at = 0;
+        ULONGLONG g_vr_used_at = 0;
+
+        void gamepad_poll()
         {
-            struct Pad
+            if (!g_xi_tried)
             {
-                WORD buttons;
-                BYTE lt, rt;
-                SHORT lx, ly, rx, ry;
-            };
-            struct PadState { DWORD packet; Pad pad; };
-            typedef DWORD(WINAPI* PFN_XInputGetState)(DWORD, PadState*);
-            static PFN_XInputGetState get = nullptr;
-            static bool tried = false;
-            if (!tried)
-            {
-                tried = true;
+                g_xi_tried = true;
                 const wchar_t* dlls[3] = { L"xinput1_4.dll", L"xinput1_3.dll",
                                            L"xinput9_1_0.dll" };
                 for (const wchar_t* dll : dlls)
                 {
                     HMODULE m = LoadLibraryW(dll);
-                    if (m && (get = reinterpret_cast<PFN_XInputGetState>(
+                    if (m && (g_xi_get = reinterpret_cast<PFN_XInputGetState>(
                                   GetProcAddress(m, "XInputGetState"))))
-                        break;
-                }
-            }
-            if (!get)
-                return 0.0f;
-            // Polling absent pads is slow: with none found, look again
-            // only every 2 s.
-            static ULONGLONG retry_at = 0;
-            static int found = -1;
-            const ULONGLONG now = GetTickCount64();
-            if (found < 0 && now < retry_at)
-                return 0.0f;
-            static bool reported = false;
-            for (DWORD pad = found >= 0 ? (DWORD)found : 0; pad < 4; ++pad)
-            {
-                PadState state{};
-                if (get(pad, &state) != ERROR_SUCCESS)
-                {
-                    if ((int)pad == found)
                     {
-                        found = -1;
+                        g_xi_set = reinterpret_cast<PFN_XInputSetState>(
+                            GetProcAddress(m, "XInputSetState"));
                         break;
                     }
-                    continue;
                 }
-                found = (int)pad;
-                const float x = state.pad.rx / 32767.0f;
-                if (!reported)
-                {
-                    reported = true;
-                    log("controls: gamepad %u found -- its right stick turns "
-                        "the first-person view when the VR stick is idle",
-                        pad);
-                }
-                // The pad's usual dead zone (8689 / 32767).
-                return fabsf(x) < 0.265f ? 0.0f
-                    : (x - (x > 0.0f ? 0.265f : -0.265f)) / 0.735f;
             }
-            found = -1;
-            retry_at = now + 2000;
-            return 0.0f;
+            if (!g_xi_get)
+                return;
+            const ULONGLONG now = GetTickCount64();
+            if (g_pad_have &&
+                g_xi_get(g_pad_slot, &g_pad_state) != ERROR_SUCCESS)
+            {
+                g_pad_have = false;
+                log("controls: gamepad %lu disconnected", g_pad_slot);
+            }
+            // Polling absent pads is slow: with none found, look again
+            // only every 2 s.
+            if (!g_pad_have && now >= g_pad_retry_at)
+            {
+                g_pad_retry_at = now + 2000;
+                for (DWORD pad = 0; pad < 4 && !g_pad_have; ++pad)
+                    if (g_xi_get(pad, &g_pad_state) == ERROR_SUCCESS)
+                    {
+                        g_pad_have = true;
+                        g_pad_slot = pad;
+                        log("controls: gamepad %lu found -- right stick turns "
+                            "the first-person and board views, left stick "
+                            "click switches view, held 1 s opens the "
+                            "settings panel", pad);
+                    }
+            }
+            if (!g_pad_have)
+                return;
+            const XINPUT_GAMEPAD& g = g_pad_state.Gamepad;
+            const int dz = 8000;
+            if (g.wButtons || g.bLeftTrigger > 40 || g.bRightTrigger > 40 ||
+                abs(g.sThumbLX) > dz || abs(g.sThumbLY) > dz ||
+                abs(g.sThumbRX) > dz || abs(g.sThumbRY) > dz)
+                g_pad_used_at = now;
+        }
+
+        // A pad stick axis, past XInput's usual dead zone (8689 / 32767),
+        // -1..1.
+        float gamepad_axis(SHORT raw)
+        {
+            const float v = raw / 32767.0f;
+            return fabsf(v) < 0.265f ? 0.0f
+                : (v - (v > 0.0f ? 0.265f : -0.265f)) / 0.735f;
+        }
+
+        // The pad's right stick, for the views whose turn the mod owns when
+        // the VR look stick is idle; 0 when there is no pad.
+        float gamepad_right_stick_x()
+        {
+            return g_pad_have ? gamepad_axis(g_pad_state.Gamepad.sThumbRX)
+                              : 0.0f;
+        }
+
+        // The left stick click: 1 = a click (view switch), 2 = held 1 s
+        // (settings panel, once per hold), 0 = nothing this frame. The game
+        // gets the click too; it does nothing with it.
+        int gamepad_left_click()
+        {
+            static ULONGLONG since = 0;
+            static bool latched = false;
+            const bool held = g_pad_have &&
+                (g_pad_state.Gamepad.wButtons & XINPUT_GAMEPAD_LEFT_THUMB);
+            const ULONGLONG now = GetTickCount64();
+            if (held)
+            {
+                if (!since)
+                    since = now;
+                if (!latched && now - since >= 1000)
+                {
+                    latched = true;
+                    return 2;
+                }
+                return 0;
+            }
+            const bool click = since && !latched && now - since < 1000;
+            since = 0;
+            latched = false;
+            return click ? 1 : 0;
+        }
+
+        // The pad, merged into the settings panel's controls while it is
+        // open: its buttons as they are (the panel reads XInput bits), its
+        // sticks where the VR ones rest. Not the left stick click, which
+        // holds the panel open and shut.
+        void gamepad_into_overlay(OverlayPad* pad)
+        {
+            if (!g_pad_have || !pad)
+                return;
+            const XINPUT_GAMEPAD& g = g_pad_state.Gamepad;
+            pad->buttons |= g.wButtons & ~XINPUT_GAMEPAD_LEFT_THUMB;
+            const auto merge = [](float* vr, SHORT raw)
+            {
+                if (fabsf(*vr) < 0.2f)
+                    *vr = gamepad_axis(raw);
+            };
+            merge(&pad->lx, g.sThumbLX);
+            merge(&pad->ly, g.sThumbLY);
+            merge(&pad->rx, g.sThumbRX);
+            merge(&pad->ry, g.sThumbRY);
         }
 
         void analog(int h, float* x, float* y)
@@ -3249,14 +3365,19 @@ namespace trlvr
 
     bool vr_input_pouch_item(int item, float body[3], int* held_hand)
     {
-        if (!g_ready || !body || !held_hand || item < 0 || item > 1 ||
+        if (!g_ready || !body || !held_hand || item < 0 || item > 2 ||
             !config().gesture_controls)
             return false;
+        // The throwable pouch shows the grenade or the flare, not both.
+        const int throwable = g_grenade_hand >= 0 ? g_throwable_item
+                                                  : camera_throwable_item();
+        if (item != 1 && item != throwable)
+            return false;
         pouch_point(item, body);
-        *held_hand = item == 0 ? g_grenade_hand : g_medipack_hand;
+        *held_hand = item == 1 ? g_medipack_hand
+                   : g_throwable_item == item ? g_grenade_hand : -1;
         // Holster setup: the pouch item rides its controller until placed.
-        const int follow = tune_gear_tuning_hand(item == 0 ? TuneGearGrenade
-                                                           : TuneGearMedipack);
+        const int follow = tune_gear_tuning_hand(pouch_gear(item));
         if (follow >= 0)
             *held_hand = follow;
         return true;
@@ -3265,6 +3386,12 @@ namespace trlvr
     bool vr_input_trigger_held(bool left)
     {
         return g_ready && g_trigger_held[left ? 0 : 1];
+    }
+
+    bool vr_input_ledge_hand_keys()
+    {
+        return g_ledge_hand_keys_at &&
+               GetTickCount() - g_ledge_hand_keys_at <= 100;
     }
 
     bool vr_input_stick_moving()
@@ -3357,16 +3484,56 @@ namespace trlvr
         ULONGLONG g_motor_at = 0, g_rumble_next = 0;
         bool g_motor_quiet = true;
 
+        // The pad's motors as last sent, so they are stopped once.
+        bool g_pad_rumbling = false;
+
+        void pad_motors(float low, float high)
+        {
+            if (!g_xi_set || !g_pad_have)
+                return;
+            if (low <= 0.0f && high <= 0.0f && !g_pad_rumbling)
+                return;
+            XINPUT_VIBRATION v{};
+            v.wLeftMotorSpeed = (WORD)(fminf(fmaxf(low, 0.0f), 1.0f) * 65535.0f);
+            v.wRightMotorSpeed = (WORD)(fminf(fmaxf(high, 0.0f), 1.0f) * 65535.0f);
+            g_xi_set(g_pad_slot, &v);
+            g_pad_rumbling = low > 0.0f || high > 0.0f;
+        }
+
         void rumble_tick()
         {
             const ULONGLONG now = GetTickCount64();
+            // The game's rumble goes to the input in use (user 2026-12-08):
+            // the gamepad when it was used more recently than the VR
+            // controllers, else the controllers.
+            const bool to_pad = g_pad_have && g_pad_used_at &&
+                                g_pad_used_at >= g_vr_used_at;
+            {
+                static int last = -1;
+                if ((int)to_pad != last)
+                {
+                    last = (int)to_pad;
+                    log("controls: game rumble goes to the %s", to_pad
+                        ? "gamepad" : "VR controllers");
+                }
+            }
             // No update for a while (paused mixer, loading): silent.
-            if (!g_motor_at || now - g_motor_at > 200)
+            if (!g_motor_at || now - g_motor_at > 200 || !game_has_focus())
+            {
+                pad_motors(0.0f, 0.0f);
                 return;
+            }
             const float low = g_motor[0], high = g_motor[1];
             const float amplitude = fmaxf(low, high);
-            if (amplitude < 0.02f || now < g_rumble_next || !g_ready ||
-                !game_has_focus())
+            if (to_pad)
+            {
+                // The pad's own two motors, as retail drove them.
+                pad_motors(amplitude < 0.02f ? 0.0f : low,
+                           amplitude < 0.02f ? 0.0f : high);
+                return;
+            }
+            pad_motors(0.0f, 0.0f);
+            if (amplitude < 0.02f || now < g_rumble_next || !g_ready)
                 return;
             g_rumble_next = now + 25;
             const float frequency = (low * 55.0f + high * 170.0f) /
@@ -3405,6 +3572,33 @@ namespace trlvr
     {
         if (!config().controllers || !connect())
             return;
+        gamepad_poll();
+        // The VR controllers in use, for the rumble's choice of input.
+        {
+            bool used = false;
+            for (int hand = 0; hand < 2 && !used; ++hand)
+            {
+                float sx = 0.0f, sy = 0.0f;
+                xr_input_stick(hand, &sx, &sy);
+                used = xr_input_trigger(hand) > 0.2f ||
+                       xr_input_squeeze(hand) > 0.35f ||
+                       fabsf(sx) > 0.3f || fabsf(sy) > 0.3f;
+                for (int b = 0; b < XrTouchTrigger && !used; ++b)
+                    used = xr_input_button(hand, (XrButton)b);
+            }
+            if (used)
+                g_vr_used_at = GetTickCount64();
+        }
+        // The pad's left stick click: held 1 s opens or closes the settings
+        // panel; a click is the view switch below.
+        const int pad_click = gamepad_left_click();
+        if (pad_click == 2)
+        {
+            const bool open = !overlay_open();
+            if (overlay_request_open(open))
+                log("controls: gamepad left stick held 1 s: settings overlay "
+                    "%s", open ? "opened" : "closed");
+        }
         rumble_tick();
 
         LARGE_INTEGER now{};
@@ -3533,6 +3727,7 @@ namespace trlvr
                             pad.buttons |= m.bit;
                     xr_input_stick(0, &pad.lx, &pad.ly);
                     xr_input_stick(1, &pad.rx, &pad.ry);
+                    gamepad_into_overlay(&pad);
                     overlay_set_pad(pad);
                 }
                 release_all();
@@ -3839,8 +4034,10 @@ namespace trlvr
         // first so neither view inherits the other's hand state.
         {
             const bool view_key = (GetAsyncKeyState(VK_OEM_5) & 1) != 0;
+            const bool view_pad = pad_click == 1;
             const bool pressed = (config().immersive_any() &&
-                                  g_view_switch_request) || view_key;
+                                  g_view_switch_request) || view_key ||
+                                 view_pad;
             g_view_switch_request = false;
             if (pressed && !menu && !tune_gear_tuning_active() &&
                 !vr_hand_calibration_active() && !ui_loading_screen_active() &&
@@ -3849,7 +4046,8 @@ namespace trlvr
                 reset_holster_gesture();
                 release_all();
                 camera_toggle_view(view_key ? "\\ key"
-                                            : "right stick long press");
+                                   : view_pad ? "gamepad left stick click"
+                                              : "right stick long press");
                 // Recentred with the switch, not after it (user 2026-11-13:
                 // the view slid sideways once the switch had landed -- the
                 // recentre 250 ms after the flight moved the view by the
@@ -4285,11 +4483,15 @@ namespace trlvr
                     continue;
                 // A grip that is steadying the long gun is not also the
                 // retail grapple / lock-on key.
-                if ((i == GameGrapple && camera_two_hand_grip_claims(true)) ||
-                    (i == GameLockOn && camera_two_hand_grip_claims(false)))
+                if ((i == GameGrapple && (camera_two_hand_grip_claims(true) ||
+                                          camera_lever_grip_claims(true))) ||
+                    (i == GameLockOn && (camera_two_hand_grip_claims(false) ||
+                                         camera_lever_grip_claims(false))))
                     continue;
+                // On the mounted gun the trigger fires it (user 2026-12-13:
+                // no button fired it -- no holstered gun is drawn there).
                 if (immersive_first_person &&
-                    i == GameFire &&
+                    i == GameFire && !camera_on_turret() &&
                     (!g_holster_drawn[0] && !g_holster_drawn[1] ||
                      grapple_state != 0))
                     continue;
@@ -4308,6 +4510,10 @@ namespace trlvr
                           !g_tuning_trigger_hold[0]) ||
                          (right_trigger && g_holster_drawn[1] &&
                           !g_tuning_trigger_hold[1]);
+                // Excalibur: a swing attacks (user 2026-12-13).
+                if (i == GameFire && immersive_first_person &&
+                    camera_sword_swing_pulse())
+                    on = true;
                 if (b.out == KEY && on)
                 {
                     // Underworld scheme: the buttons keep their physical
@@ -4386,6 +4592,8 @@ namespace trlvr
                     want['E'] = true;
                 if (camera_first_person_secure_grip_pulse())
                     want['E'] = true; // grab secures a precarious catch
+                if (camera_first_person_button_pulse())
+                    want['E'] = true; // a hand pushed a button / pulled a lever
             }
             if (config().gesture_controls)
             {
@@ -4661,7 +4869,17 @@ namespace trlvr
                     pulled = g_vine_stroke_dir;
                 else
                     g_vine_stroke_dir = 0;
-                const int climb = climb_hand_over_hand(hand_pulls, pulled);
+                int climb = climb_hand_over_hand(hand_pulls, pulled);
+                // Physical ladder climbing: the view follows the hand and
+                // Lara's own climb is asked for only to catch the view up.
+                int ladder_dir = 0;
+                if (camera_first_person_ladder_drive(&ladder_dir))
+                {
+                    climb = ladder_dir;
+                    g_fast_climb = FastShimmyState{};
+                    g_vine_pull_left = false;
+                    g_vine_pull_right = false;
+                }
                 g_move_dir[0] = climb > 0;
                 g_move_dir[2] = climb < 0;
                 g_move_dir[1] = g_vine_pull_left;
@@ -4724,6 +4942,34 @@ namespace trlvr
                 g_ledge_pull_up = ledge_hanging &&
                     fabsf(ledge_pull) < 0.15f &&
                     latch(g_ledge_pull_up, ledge_pull_up, 0.22f, 0.08f);
+                // Physical ledge hanging: the view follows the hand and
+                // the shimmy / climb keys only catch Lara up with it.
+                int ledge_lateral = 0;
+                bool ledge_up = false;
+                // The keys now come from the hands' pulls (user 2026-12-13:
+                // "the shimmy direction should be on which way the hands
+                // are pulling", pull-up a two-hand pull down); the view
+                // still follows the gripping hand. The view-offset drive
+                // got stuck after hand swaps and climbed by itself.
+                // 2026-12-13 (second pass, "like Vertigo or Boneworks"):
+                // the view hangs from the hands; Lara is sent only the way
+                // the hands pull (camera_head ledge drive).
+                const bool ledge_drive = ledge_hanging && !bar_hanging &&
+                    camera_first_person_ledge_drive(&ledge_lateral,
+                                                    &ledge_up);
+                if (ledge_drive)
+                {
+                    g_ledge_pull_up = ledge_up;
+                    g_ledge_pull_left = ledge_lateral < 0;
+                    g_ledge_pull_right = ledge_lateral > 0;
+                    if (ledge_lateral != 0)
+                        g_ledge_hand_keys_at = GetTickCount();
+                    // Far behind the view: retail's fast shimmy (Action).
+                    if (ledge_lateral != 0 && !ledge_up &&
+                        camera_first_person_ledge_fast() &&
+                        (fast_traversal_flags() & 1u) != 0)
+                        want['E'] = true;
+                }
                 g_move_dir[0] = bar_hanging
                     ? g_stick_dir[0] : g_ledge_pull_up;
                 g_move_dir[2] = bar_hanging && g_stick_dir[2];
@@ -4749,12 +4995,14 @@ namespace trlvr
                 g_last_ledge_pull_up = g_ledge_pull_up;
                 int direction = g_ledge_pull_up ? 0 :
                     int(g_move_dir[3]) - int(g_move_dir[1]);
-                if (!g_ledge_pull_up)
+                if (!g_ledge_pull_up && !ledge_drive)
                 {
                     direction = hand_over_hand(hand_pulls, direction,
                                                bar_hanging);
                     g_move_dir[1] = direction < 0;
                     g_move_dir[3] = direction > 0;
+                    g_ledge_hand_keys_at = ledge_hanging && direction != 0
+                        ? GetTickCount() : g_ledge_hand_keys_at;
                     // Hold Action (the game's LT fast-traversal button)
                     // while hands alternate.
                     if (g_fast_shimmy.active)
@@ -4776,10 +5024,37 @@ namespace trlvr
             else
             {
                 g_fast_shimmy = FastShimmyState{};
+                // Physical ladder with both hands off: Lara still catches
+                // up with the view (which holds still meanwhile) unless the
+                // stick is used.
+                bool climb_carried = false;
+                {
+                    const bool stick_idle = !g_move_dir[0] &&
+                        !g_move_dir[1] && !g_move_dir[2] && !g_move_dir[3];
+                    int ladder_dir = 0, ledge_lateral = 0;
+                    bool ledge_up = false;
+                    if (stick_idle && vine_climbing &&
+                        camera_first_person_ladder_drive(&ladder_dir) &&
+                        ladder_dir != 0)
+                    {
+                        g_move_dir[0] = ladder_dir > 0;
+                        g_move_dir[2] = ladder_dir < 0;
+                        climb_carried = true;
+                    }
+                    else if (stick_idle && ledge_hanging &&
+                             camera_first_person_ledge_drive(&ledge_lateral,
+                                                             &ledge_up) &&
+                             ledge_lateral != 0)
+                    {
+                        g_move_dir[1] = ledge_lateral < 0;
+                        g_move_dir[3] = ledge_lateral > 0;
+                        climb_carried = true;
+                        g_ledge_hand_keys_at = GetTickCount();
+                    }
+                }
                 // A vertical climb keeps its direction through the moment
                 // both hands are off (hand swap); otherwise it is reset.
-                bool climb_carried = false;
-                if (vine_climbing)
+                if (vine_climbing && !climb_carried)
                 {
                     HandholdPullSample none[2]{};
                     const int climb = climb_hand_over_hand(none, 0);
@@ -4849,6 +5124,16 @@ namespace trlvr
                 }
                 else
                     g_vine_look_side = 0;
+            }
+            // Forklift tank sticks (user 2026-12-13): with a hand on a
+            // stick they drive, unless the thumbstick is pushed.
+            {
+                unsigned fork = 0;
+                if (!g_move_dir[0] && !g_move_dir[1] && !g_move_dir[2] &&
+                    !g_move_dir[3] && (camera_forklift_keys(&fork) ||
+                                       camera_turret_keys(&fork)))
+                    for (int k = 0; k < 4; ++k)
+                        g_move_dir[k] = (fork & (1u << k)) != 0;
             }
             const unsigned move_mask =
                 (g_move_dir[0] ? 1u : 0u) |
@@ -5097,7 +5382,8 @@ namespace trlvr
                     y = 0.0f;
                 camera_view_stick(height_in, zoom_in, scale_in, dt);
             }
-            if (camera_first_person_active() && fabsf(x) < 0.05f)
+            if ((camera_first_person_active() ||
+                 camera_board_owns_heading()) && fabsf(x) < 0.05f)
             {
                 const float pad = gamepad_right_stick_x();
                 if (pad != 0.0f)

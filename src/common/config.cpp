@@ -74,7 +74,7 @@ namespace trlvr
             { L"vr", L"camera_shake", L"0" },
             { L"vr", L"first_person", L"0" },
             { L"vr", L"first_person_tracked_hands", L"1" },
-            { L"vr", L"first_person_arm_stretch", L"1" },
+            { L"vr", L"first_person_arm_stretch", L"1.5" },
             { L"vr", L"first_person_body", L"full" },
             { L"vr", L"hand_model", L"2" },
             { L"vr", L"first_person_mantle_smoothing", L"1" },
@@ -235,6 +235,8 @@ namespace trlvr
             { L"controls", L"control_scheme", L"interaction" },
             { L"controls", L"gear_menu", L"radial" },
             { L"controls", L"stick_walk", L"1" },
+            { L"controls", L"ladder_climb", L"physics" },
+            { L"controls", L"ledge_climb", L"physics" },
             { L"controls", L"finger_tracking", L"0" },
             { L"controls", L"finger_rest_curl", L"0.07" },
             { L"controls", L"reset_controller_tuning_on_load", L"0" },
@@ -378,8 +380,10 @@ namespace trlvr
             L"; Experimental hands cut from Lara's source mesh at controller poses.\r\n"
             L"first_person_tracked_hands = 1\r\n"
             L"; Full body: how much her arms may lengthen to reach a controller past\r\n"
-            L"; her reach (with a small shoulder reach first). 1 = off. 1 to 2.\r\n"
-            L"first_person_arm_stretch = 1\r\n"
+            L"; her reach: a small shoulder reach, then the upper arm and forearm\r\n"
+            L"; lengthen evenly (not the wrist). 1 = off (the gap opens at the\r\n"
+            L"; wrist). 1 to 2.\r\n"
+            L"first_person_arm_stretch = 1.5\r\n"
             L"; hands = only Lara's hands are drawn in first person; full = her\r\n"
             L"; whole body (head removed), arms bent to reach the controllers.\r\n"
             L"first_person_body = full\r\n"
@@ -1750,7 +1754,7 @@ namespace trlvr
         }
         value = read_float(L"vr", L"ui_scale", L"0.6", path);
         g_config.ui_scale = value >= 0.1f && value <= 2.0f ? value : 0.6f;
-        value = read_float(L"vr", L"first_person_arm_stretch", L"1", path);
+        value = read_float(L"vr", L"first_person_arm_stretch", L"1.5", path);
         g_config.first_person_arm_stretch =
             value >= 1.0f && value <= 2.0f ? value : 1.0f;
         value = read_float(L"vr", L"hud_scale", L"0.6", path);

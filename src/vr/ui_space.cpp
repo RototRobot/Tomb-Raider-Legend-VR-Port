@@ -397,9 +397,14 @@ namespace trlvr
             // hide_gameplay_hud: the head-locked HUD is not drawn at all.
             // World markers (sprite types), menus and the binocular view
             // keep drawing.
-            const bool hidden = config().hide_gameplay_hud && hud &&
-                                sprite_type < 0 && !menu_screen_active() &&
-                                !hud_binocular_view_active();
+            // The mounted gun's reticle (sprite type 26) is head-locked
+            // and not where it fires (user 2026-12-13); first person draws
+            // the 3D crosshair along the barrel instead.
+            const bool hidden = (config().hide_gameplay_hud && hud &&
+                                 sprite_type < 0 && !menu_screen_active() &&
+                                 !hud_binocular_view_active()) ||
+                                (sprite_type == 26 && camera_on_turret() &&
+                                 camera_first_person_active());
             if (!hidden)
                 g_original(self, pass, previous);
             g_drawing_world_marker = outer_marker;
