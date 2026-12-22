@@ -34,6 +34,13 @@ namespace trlvr
     // Point the next draw at one eye's half of the target.
     void stereo_begin_pass(IDirect3DDevice9* device, int pass);
 
+    // Round table cut planes (vr_draw_cut_planes) for the draw being issued.
+    // stereo_begin_pass sets each eye's own; stereo_fill_eyes enables them
+    // and leaves both eyes' for the DXVK stereo draw to take
+    // (stereo_take_cut). stereo_cut_end, after the draw, switches them off.
+    bool stereo_take_cut(unsigned* count, float planes[2][6][4]);
+    void stereo_cut_end(IDirect3DDevice9* device);
+
     // The passes leave the viewport and c0..c3 as the last eye set them; the
     // game's own values are put back only when something needs them. Call
     // this before anything that reads or depends on the device's viewport or

@@ -36,6 +36,7 @@
 #include "tune.h"
 #include "vr_math.h"
 #include "vr_session.h"
+#include "camera_head.h"
 
 #include "../common/config.h"
 #include "../common/log.h"
@@ -64,6 +65,63 @@ namespace trlvr
         // The device holds c0..c3 that begin_pass set, not the game's.
         bool g_patched_c0 = false;
         bool g_announced = false;
+
+        // Round table cut planes on the device: how many of the game's
+        // slots (from 0) hold ours, and the game's own values there.
+        unsigned g_cut_on = 0;
+        float g_cut_saved[6][4]{};
+        // Both eyes' planes, for the DXVK stereo draw.
+        unsigned g_cut_pending = 0;
+        float g_cut_pending_planes[2][6][4]{};
+
+        // May this draw carry the cut? Not the controller hands or Lara in
+        // a hand, and not a draw the game clips itself (its reflections).
+        bool cut_allowed(IDirect3DDevice9* device)
+        {
+            if (camera_first_person_current_gpu_hand() >= 0)
+                return false;
+            if (g_cut_on)
+                return true;     // the game's own were off when we began
+            DWORD game = 0;
+            return SUCCEEDED(device->GetRenderState(D3DRS_CLIPPLANEENABLE,
+                                                    &game)) && game == 0;
+        }
+
+        void cut_enable(IDirect3DDevice9* device, unsigned count)
+        {
+            if (g_cut_on == count)
+                return;
+            if (!g_cut_on)
+                for (unsigned i = 0; i < 6; ++i)
+                    device->GetClipPlane(i, g_cut_saved[i]);
+            device->SetRenderState(D3DRS_CLIPPLANEENABLE, (1u << count) - 1u);
+            g_cut_on = count;
+        }
+    }
+
+    bool stereo_take_cut(unsigned* count, float planes[2][6][4])
+    {
+        if (!g_cut_pending || !count || !planes)
+            return false;
+        *count = g_cut_pending;
+        memcpy(planes, g_cut_pending_planes, sizeof(g_cut_pending_planes));
+        g_cut_pending = 0;
+        return true;
+    }
+
+    void stereo_cut_end(IDirect3DDevice9* device)
+    {
+        g_cut_pending = 0;
+        if (!g_cut_on)
+            return;
+        if (!device)
+            device = g_last_device;
+        if (!device)
+            return;
+        device->SetRenderState(D3DRS_CLIPPLANEENABLE, 0);
+        for (unsigned i = 0; i < 6; ++i)
+            device->SetClipPlane(i, g_cut_saved[i]);
+        g_cut_on = 0;
     }
 
     void stereo_set_eye_size(unsigned width, unsigned height)
@@ -148,6 +206,28 @@ namespace trlvr
             vr_substitute_c0_for_eye(vr_game_c0(), regs, eye);
         perf_cpu_end(PerfDrawMath);
         if (substituted)
+            vr_note_draw_viewport_depth(g_viewport.MinZ, g_viewport.MaxZ);
+        {
+            float planes[6][4];
+            unsigned count = 0;
+            if (substituted && vr_draw_cut_planes(eye, planes, &count) &&
+                count && cut_allowed(device))
+            {
+                cut_enable(device, count);
+                for (unsigned i = 0; i < count; ++i)
+                    device->SetClipPlane(i, planes[i]);
+                static bool reported = false;
+                if (!reported)
+                {
+                    reported = true;
+                    log("stereo: round table cut on a two-pass draw (%u "
+                        "planes)", count);
+                }
+            }
+            else if (g_cut_on)
+                stereo_cut_end(device);
+        }
+        if (substituted)
         {
             device->SetVertexShaderConstantF(0, regs, 4);
             g_patched_c0 = true;
@@ -177,6 +257,8 @@ namespace trlvr
         unsigned eye_w = g_eye_w;
         unsigned eye_h = g_eye_h;
         vr_stereo_target_eye_size(&eye_w, &eye_h);
+        unsigned cut_counts[2] = { 0, 0 };
+        g_cut_pending = 0;
         for (int pass = 0; pass < 2; ++pass)
         {
             D3DVIEWPORT9 vp = g_viewport;
@@ -190,9 +272,35 @@ namespace trlvr
                 ? vr_substitute_c0_for_eye(vr_game_c0(), c0[0], EyeLeft)
                 : vr_substitute_c0_other_eye(vr_game_c0(), c0[1], EyeRight);
             perf_cpu_end(PerfDrawMath);
+            if (substituted && pass == 0)
+                vr_note_draw_viewport_depth(g_viewport.MinZ,
+                                            g_viewport.MaxZ);
             if (!substituted)
                 memcpy(c0[pass], vr_draw_c0_restore(), 16 * sizeof(float));
+            unsigned count = 0;
+            if (!substituted ||
+                !vr_draw_cut_planes(pass == 0 ? EyeLeft : EyeRight,
+                                    g_cut_pending_planes[pass], &count))
+                count = 0;
+            cut_counts[pass] = count;
         }
+        // Both eyes' or none: DXVK sets each eye's into slots 0..count-1
+        // and puts the values back; the enable is ours.
+        if (cut_counts[0] && cut_counts[0] == cut_counts[1] &&
+            cut_allowed(device))
+        {
+            cut_enable(device, cut_counts[0]);
+            g_cut_pending = cut_counts[0];
+            static bool reported = false;
+            if (!reported)
+            {
+                reported = true;
+                log("stereo: round table cut on a DXVK stereo draw (%u "
+                    "planes)", cut_counts[0]);
+            }
+        }
+        else if (g_cut_on)
+            stereo_cut_end(device);
     }
 
     void stereo_restore_game_state(IDirect3DDevice9* device)
@@ -217,6 +325,7 @@ namespace trlvr
             g_saved_viewport = false;
         }
         g_last_vp_valid = false;
+        stereo_cut_end(device);
     }
 
     void stereo_note_game_viewport()

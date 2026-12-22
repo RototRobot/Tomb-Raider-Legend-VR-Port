@@ -192,6 +192,10 @@ namespace trlvr
         // third_person_mode = all: start in classic, and the view switch
         // cycles classic -> shoulder -> board -> first person (2026-10-06).
         bool view_cycle_all = true;
+        // [vr] start_view (2026-12-22): the view a session starts in --
+        // 0 first person, 1 classic, 2 shoulder, 3 board. Not set: from
+        // first_person and third_person_mode as before.
+        int start_view = 1;
         float third_person_smoothing = 0.12f;   // seconds
         // Seconds a view switch takes to glide from one view to the next
         // (position and world scale); 0 cuts.
@@ -213,6 +217,24 @@ namespace trlvr
         float picture_contrast = 1.0f;
         // CAS sharpening of the headset image, 0 (off) .. 1.
         float sharpening = 0.0f;
+        // Saturation (0 .. 2, 1 = unchanged) and fake HDR (local tone
+        // mapping, 0 off .. 1) of the headset image (from Anniversary).
+        float picture_saturation = 1.0f;
+        float picture_fake_hdr = 0.0f;
+        // More colour controls (2026-12-22), same pass: white balance
+        // (-1 .. 1), vibrance (-1 .. 1), lift (-0.5 .. 0.5) / gamma
+        // (0.5 .. 2) / gain (0.5 .. 2), a colour-grading LUT from
+        // trlvr_luts (file name, "" = none) and its strength (0 .. 1),
+        // and posterize (colour levels 0 / 2 .. 32, 0 = off).
+        float picture_temperature = 0.0f;
+        float picture_tint = 0.0f;
+        float picture_vibrance = 0.0f;
+        float picture_lift = 0.0f;
+        float picture_gamma = 1.0f;
+        float picture_gain = 1.0f;
+        wchar_t picture_lut[MAX_PATH] = L"";
+        float picture_lut_strength = 1.0f;
+        float picture_posterize = 0.0f;
         bool picture_follow_game = true;
         // Upstream 1.1.0 widens the screen to 4:3 while a Bink movie plays
         // (cutscene movies, and the menus drawn over a movie backdrop).
@@ -482,6 +504,15 @@ namespace trlvr
         float board_diorama_depth = 0.6f;
         float board_diorama_height = 0.45f;
         float board_diorama_below = 0.15f;
+        // Round-table diorama (from Anniversary): the world cut to a
+        // cylinder on a fixed table in the room; its diameter and how far
+        // under Lara's floor the slice reaches (table metres), and the
+        // tray base plate (later step).
+        bool board_diorama_round = false;
+        float board_round_diameter = 0.5f;
+        float board_round_below = 0.1f;
+        bool board_round_base = true;
+        float board_round_base_size = 1.0f;
         // Extra height from Lara's HeadSegment joint to her eye position,
         // measured in game units. The joint is at neck/collar level.
         float first_person_eye_height = 70.0f;
@@ -594,6 +625,11 @@ namespace trlvr
         // Left-handed: long guns and the aim ray use the left controller and
         // the triggers swap (left fires; right does Action / precision aim).
         bool left_handed = false;
+        // [controls] mirror_controls (French tester 2026-12-22): the two
+        // controllers' thumbsticks (and their clicks), face buttons and
+        // trackpads swap hands, for full southpaw play with left_handed.
+        // Triggers follow left_handed; grips stay with their hand.
+        bool mirror_controls = false;
         // Gripping near a long gun's fore-end with the free hand steadies it:
         // the gun then points from the trigger hand toward that hand.
         bool two_handed_guns = true;
@@ -660,6 +696,8 @@ namespace trlvr
     void config_set_theatre(int mode);
     // 0 classic, 1 shoulder, 2 board, 3 all (the view switch cycles them).
     void config_set_third_person_mode(int mode);
+    void config_set_start_view(int view);
+    void config_set_mirror_controls(bool on);
     // 0 both, 1 stick, 2 sliders.
     void config_set_tp_scale_control(int mode);
     // 0 controller, 1 interaction; also presets gear_menu and tp_scale_control.

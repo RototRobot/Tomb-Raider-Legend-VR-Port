@@ -115,6 +115,23 @@ namespace trlvr
             }
 
             const int owned = camera_first_person_visibility_class(instance);
+            const int carried = owned || !camera
+                ? 0 : camera_board_carry_visibility_class(instance);
+            if (carried)
+            {
+                alignas(16) unsigned char camera_copy[0x300];
+                memcpy(camera_copy, camera, sizeof(camera_copy));
+                memset(camera_copy + 0x20, 0, 0x80);
+                g_check_instance_visibility(camera_copy, instance, level);
+                static bool reported_carry = false;
+                if (!reported_carry)
+                {
+                    reported_carry = true;
+                    log("cull: board-mode carried Lara bypasses the object "
+                        "frustum (drawn away from her real position)");
+                }
+                return;
+            }
             if (!owned || !camera)
             {
                 g_check_instance_visibility(camera, instance, level);

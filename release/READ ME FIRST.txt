@@ -1,5 +1,5 @@
 ================================================================
-  Tomb Raider: Legend  --  VR mod                    VERSION 1.2.3
+  Tomb Raider: Legend  --  VR mod                    VERSION 1.2.5
 ================================================================
 
 Please report anything that goes wrong (see REPORTING PROBLEMS at the end)
@@ -15,6 +15,37 @@ WHAT YOU NEED
 
 The original game files are not modified. The mod adds files beside trl.exe,
 and its launcher writes a separate patched copy named trl_vr.exe.
+
+
+NEW IN 1.2.5
+------------
+  * Keyboard layouts: the mod now presses the keys the game has bound to
+    each action, so AZERTY, QWERTZ and other layouts, the French game's
+    arrow-key movement and your own rebinds all work without changes.
+  * Left-handed: new "Swap sticks and buttons" (mirror_controls = 1)
+    swaps the thumbsticks, face buttons and trackpads between the hands.
+    With Left-handed on, the controls are fully mirrored.
+  * "Start in" (View settings, start_view): start in first person,
+    classic, shoulder or board.
+  * Round table diorama (Board diorama > Round table): the world as a
+    round slice on a carved tray. One hand on a tray handle turns it
+    (let go to spin), two hands move it, the right stick zooms. Scenery
+    between you and the table is cut away and the HUD shows over the dark.
+  * More picture controls (System > Picture): Saturation, Vibrance,
+    Temperature, Tint and Fake HDR; with advanced settings on, Lift,
+    Gamma, Gain, colour-grading LUTs (trlvr_luts folder) and Posterize.
+    "Reset colour" puts them back.
+  * d3d9_dxvk.dll changed too: copy it along with d3d9.dll.
+
+
+NEW IN 1.2.4
+------------
+  * The pause menu is the game's own again. VR options, Holster setup
+    and Hand calibration are in the settings panel (Hand collision too).
+  * Fixed: a gamepad could not back out of the pause menu's Display page
+    during a level.
+  * Fixed: in board mode, Lara vanished when carried far from where she
+    stood; in diorama mode, when carried out of the box.
 
 
 NEW IN 1.2.3  (first person)
@@ -242,19 +273,13 @@ You then see through Lara's eyes with your own tracked hands:
     pull levers through, push buttons, grab a mounted gun's handles to aim
     it (let go to get off), and work the forklift's two sticks.
   * Crouch for real to crouch. Jumping off a chain goes where you look.
-  * Pause menu > "VR Settings" (the old Display menu). Each entry changes a
-    VR option on the spot and saves it to trlvr.ini:
-      Theatre            Off / Cutscenes / Always
-      Third Person       Classic / Shoulder / Board / All
-      Hand Collision     Off / On / On + Body
-      Body               Hands / Full
-      Left Handed        Off / On
-      Hardcore Mode      Off / On
-    (The On/Off column on the right still shows the game's own setting; the
-    label is what counts.)
-      "VR Holster Setup" (the old Widescreen entry) places the holsters,
-      gear and pouches where they suit your body.
-      "Hand Calibration" (the old Next Generation Content entry):
+  * VR options (theatre, third person, hand collision, body, left handed,
+    hardcore) are in the settings panel (hold both sticks in, or Insert).
+    The pause menu is the game's own; during a level its Display entries do
+    nothing (changing them rebuilds the display, which VR does not survive).
+      The panel's "Holster setup" button places the holsters, gear and
+      pouches where they suit your body.
+      The panel's "Hand calibration" button:
         Step 1, hand alignment: Lara's hands are held out in front of you.
         Move each controller to where it should sit in that hand and
         squeeze its grip to lock it; locking both saves.
@@ -411,12 +436,15 @@ are added on start-up; values you chose are never replaced.
         body_rear, body_push    third person / god mode body physics
         picture_brightness, picture_contrast    the headset image
         sharpening              CAS sharpening, 0 (off) .. 1
+        picture_saturation ... picture_posterize    colour (see README)
+        start_view              first / classic / shoulder / board
         depth_of_field, fullscreen_effects, fsaa     off / on / game
   [controls]
         control_scheme          interaction / controller / alternate
         hands_on_controllers    Lara's hands follow your controllers
         gesture_controls        first-person holsters, belt, hand climbing
         left_handed             swap the main hand
+        mirror_controls         swap sticks and face buttons too
         pistol_mode             akimbo / single
         aim_mode                hand / hands / hands_head
         turn_mode               smooth / snap  (snap_turn_degrees)
@@ -431,8 +459,8 @@ KNOWN LIMITATIONS
 ------------------------------------------------------------
   * Next Generation Content is not supported (black scene). Keep it off.
   * Graphics options can only be changed in the Setup dialog (or with the
-    trlvr.ini settings above): during a level the in-game Display menu is
-    the VR Settings menu instead.
+    trlvr.ini settings above): during a level the in-game Display menu's
+    entries do nothing.
   * Cinematics play in third person on a world-locked view; with
     cutscene_mode = theatre they play in a theatre window instead.
   * Some original wet-rock "sheen" decals flicker by view angle -- the flat

@@ -1106,9 +1106,132 @@ namespace trlvr
     };
     static WorldDrawParts g_world_draw;
 
+    // Round-table diorama (from Anniversary): the last world draw, kept past
+    // the next (interface) draw, which clears g_world_draw -- the table is
+    // drawn at the first interface draw and needs the scene's chain.
+    static WorldDrawParts g_last_world_draw;
+    static DWORD g_last_world_draw_at = 0;
+
+    // The world draws' depth set-ups this frame, by count: the last world
+    // draw's near/far need not be the terrain's, and the table's depth must
+    // match the scene's (Anniversary user test 2026-12-15). Each kind: its
+    // projection, paused head, the viewport depth range it drew with, and
+    // how many draws used it.
+    struct WorldDepthKind
+    {
+        WorldDrawParts parts;
+        float min_z = 0.0f, max_z = 1.0f;
+        unsigned count = 0;
+    };
+    static WorldDepthKind g_depth_kinds[6];
+    static unsigned g_depth_kind_count = 0;
+    static int g_depth_kind_last = -1;      // the draw just recorded
+
+    static void note_world_depth_kind(const WorldDrawParts& w)
+    {
+        g_depth_kind_last = -1;
+        for (unsigned i = 0; i < g_depth_kind_count; ++i)
+        {
+            const GameProjection& p = g_depth_kinds[i].parts.projection;
+            if (fabsf(p.near_z - w.projection.near_z) < 0.01f &&
+                fabsf(p.far_z - w.projection.far_z) <
+                    1.0e-4f * fabsf(w.projection.far_z) + 0.01f)
+            {
+                ++g_depth_kinds[i].count;
+                g_depth_kinds[i].parts = w;
+                g_depth_kind_last = (int)i;
+                return;
+            }
+        }
+        if (g_depth_kind_count < 6)
+        {
+            WorldDepthKind& k = g_depth_kinds[g_depth_kind_count];
+            k.parts = w;
+            k.min_z = 0.0f;
+            k.max_z = 1.0f;
+            k.count = 1;
+            g_depth_kind_last = (int)g_depth_kind_count++;
+        }
+    }
+
+    // Round table cut (Anniversary user 2026-12-15): the stencil count only
+    // blackens what is outside the table; something outside and IN FRONT
+    // of it still hid what is inside. So the world draws are clipped too:
+    // up to six vertical planes tangent to the table on the side facing the
+    // head (a tangent plane never cuts into the table), each turned into the
+    // draw's own clip space per eye -- D3D9 user clip planes, which with a
+    // vertex shader are in clip space. Worked out from the table placed for
+    // the last frame, a little wider so that frame's lag cuts nothing.
+    static float g_cut_world[6][4];
+    static unsigned g_cut_world_count = 0;
+    static DWORD g_cut_world_at = 0;
+    static float g_cut_clip[2][6][4];
+    static unsigned g_cut_clip_count[2] = { 0, 0 };
+
+    static void cut_planes_for_draw(Eye eye, const Mat4& dp_inv,
+                                    const Mat4& tail)
+    {
+        const int e = (eye == EyeLeft) ? 0 : (eye == EyeRight) ? 1 : -1;
+        if (e < 0)
+            return;
+        g_cut_clip_count[e] = 0;
+        if (!g_cut_world_count || !vr_diorama_round() ||
+            GetTickCount() - g_cut_world_at > 250)
+            return;
+        Mat4 v_inv{};
+        if (!main_camera_wc_inverse(&v_inv))
+            return;
+        // World -> clip is V * P * tail (row vectors), so a world plane
+        // (kept where p . plane >= 0) is inverse(V P tail) * plane in clip.
+        struct Cache
+        {
+            bool valid;
+            Mat4 tail, dp_inv, v_inv, inverse;
+        };
+        static Cache cache[2]{};
+        Cache& c = cache[e];
+        if (!c.valid || memcmp(&c.tail, &tail, sizeof(Mat4)) != 0 ||
+            memcmp(&c.dp_inv, &dp_inv, sizeof(Mat4)) != 0 ||
+            memcmp(&c.v_inv, &v_inv, sizeof(Mat4)) != 0)
+        {
+            Mat4 tail_inv{};
+            if (!invert(tail, &tail_inv))
+            {
+                c.valid = false;
+                return;
+            }
+            c.tail = tail;
+            c.dp_inv = dp_inv;
+            c.v_inv = v_inv;
+            c.inverse = tail_inv * dp_inv * v_inv;
+            c.valid = true;
+        }
+        for (unsigned k = 0; k < g_cut_world_count; ++k)
+            for (int i = 0; i < 4; ++i)
+                g_cut_clip[e][k][i] =
+                    c.inverse.m[i][0] * g_cut_world[k][0] +
+                    c.inverse.m[i][1] * g_cut_world[k][1] +
+                    c.inverse.m[i][2] * g_cut_world[k][2] +
+                    c.inverse.m[i][3] * g_cut_world[k][3];
+        g_cut_clip_count[e] = g_cut_world_count;
+    }
+
+    bool vr_draw_cut_planes(Eye eye, float out[6][4], unsigned* count)
+    {
+        const int e = (eye == EyeLeft) ? 0 : (eye == EyeRight) ? 1 : -1;
+        if (e < 0 || !out || !count || !g_world_draw.valid ||
+            !g_cut_clip_count[e])
+            return false;
+        memcpy(out, g_cut_clip[e], sizeof(g_cut_clip[e]));
+        *count = g_cut_clip_count[e];
+        return true;
+    }
+
     bool vr_substitute_c0_for_eye(const float* in, float* out, Eye eye)
     {
         g_world_draw.valid = false;
+        if (eye == EyeLeft || eye == EyeRight)
+            g_cut_clip_count[eye == EyeLeft ? 0 : 1] = 0;
         if (!g_ready || !in || !out || !config().head_tracking)
             return false;
         if (!drawing_the_scene())
@@ -1589,7 +1712,7 @@ namespace trlvr
             // The controller hands drawn under the pinned pause menu swung
             // against the head and sat off their centres (user 2026-10-20);
             // not drawn there until that is understood.
-            if (hand >= 0 && config().pause_world_locked &&
+            if (hand >= 0 && hand < 4 && config().pause_world_locked &&
                 ui_pause_menu_active())
             {
                 for (int i = 0; i < 16; ++i)
@@ -1766,16 +1889,20 @@ namespace trlvr
                 }
             }
         }
-        const Mat4 replaced = m * eye_tail_cached(eye, draw_projection,
-                                                  draw_projection_inv,
-                                                  paused_head);
+        const Mat4 tail = eye_tail_cached(eye, draw_projection,
+                                          draw_projection_inv, paused_head);
+        const Mat4 replaced = m * tail;
         registers_from_matrix(replaced, out);
+        cut_planes_for_draw(eye, draw_projection_inv, tail);
         memcpy(g_world_draw.in, in, sizeof(g_world_draw.in));
         g_world_draw.m = m;
         g_world_draw.projection = draw_projection;
         g_world_draw.projection_inv = draw_projection_inv;
         g_world_draw.paused_head = paused_head;
         g_world_draw.valid = true;
+        g_last_world_draw = g_world_draw;
+        g_last_world_draw_at = GetTickCount();
+        note_world_depth_kind(g_world_draw);
 
         // Log one world-space draw per eye, exactly as uploaded. If the two
         // differ only trivially then the eye offset is not reaching world
@@ -1806,9 +1933,10 @@ namespace trlvr
         if (g_world_draw.valid && in && out &&
             memcmp(g_world_draw.in, in, sizeof(g_world_draw.in)) == 0)
         {
-            registers_from_matrix(g_world_draw.m * eye_tail_cached(eye,
-                g_world_draw.projection, g_world_draw.projection_inv,
-                g_world_draw.paused_head), out);
+            const Mat4 tail = eye_tail_cached(eye, g_world_draw.projection,
+                g_world_draw.projection_inv, g_world_draw.paused_head);
+            registers_from_matrix(g_world_draw.m * tail, out);
+            cut_planes_for_draw(eye, g_world_draw.projection_inv, tail);
             return true;
         }
         return vr_substitute_c0_for_eye(in, out, eye);
@@ -2198,9 +2326,10 @@ namespace trlvr
                 !(ui_menu_active() && !ui_pause_menu_active()) &&
                 !ui_loading_screen_active() && !movie_playing();
             if (want != g_diorama_active)
-                log("diorama: %s", want
-                    ? "board mode seen through the box (open front and top)"
-                    : "off");
+                log("diorama: %s", !want ? "off"
+                    : config().board_diorama_round
+                    ? "board mode on a round table (world cut to a cylinder)"
+                    : "board mode seen through the box (open front and top)");
             g_diorama_active = want;
         }
 
@@ -2218,13 +2347,21 @@ namespace trlvr
             out[2] = g_pos_offset[2] + r * fx + ahead * fz;
         }
 
+        // Half the box's depth; the round table's front is its radius.
+        float diorama_half_depth()
+        {
+            return config().board_diorama_round
+                ? 0.5f * config().board_round_diameter
+                : 0.5f * config().board_diorama_depth;
+        }
+
         // The handle: a bar just under the box's front opening, in the dark
         // like the theatre window's (on the opening itself the game's later
         // draws covered it -- user 2026-10-10).
         void diorama_handle_point(float r, float u, float out[3])
         {
             diorama_point(r, -config().board_diorama_below - 0.05f + u,
-                          -0.5f * config().board_diorama_depth - 0.01f, out);
+                          -diorama_half_depth() - 0.01f, out);
         }
     }
 
@@ -3068,6 +3205,244 @@ namespace trlvr
         return used;
     }
 
+    bool vr_diorama_round()
+    {
+        return g_diorama_active && config().board_diorama_round;
+    }
+
+    namespace
+    {
+        // The last cylinder: centre (her ground), radius, units per metre.
+        float g_round_rim[5]{};
+        bool g_round_rim_valid = false;
+    }
+
+    unsigned vr_diorama_rim(float (*out)[3], unsigned max)
+    {
+        // A flat band just outside the table's edge at her ground, game
+        // world; drawn only over the dark, it marks the table in the void.
+        const unsigned sides = 96;
+        if (!out || !g_round_rim_valid || max < sides * 6)
+            return 0;
+        const float r0 = g_round_rim[3];
+        const float r1 = r0 + 0.006f * g_round_rim[4];
+        unsigned used = 0;
+        for (unsigned i = 0; i < sides; ++i)
+        {
+            const float a = 6.2831853f * (float)i / (float)sides;
+            const float b = 6.2831853f * (float)(i + 1) / (float)sides;
+            const float p[4][3] = {
+                { g_round_rim[0] + r0 * cosf(a), g_round_rim[1] + r0 * sinf(a),
+                  g_round_rim[2] },
+                { g_round_rim[0] + r1 * cosf(a), g_round_rim[1] + r1 * sinf(a),
+                  g_round_rim[2] },
+                { g_round_rim[0] + r1 * cosf(b), g_round_rim[1] + r1 * sinf(b),
+                  g_round_rim[2] },
+                { g_round_rim[0] + r0 * cosf(b), g_round_rim[1] + r0 * sinf(b),
+                  g_round_rim[2] } };
+            const int order[6] = { 0, 1, 2, 0, 2, 3 };
+            for (int k : order)
+            {
+                for (int c = 0; c < 3; ++c)
+                    out[used][c] = p[k][c];
+                ++used;
+            }
+        }
+        return used;
+    }
+
+    bool vr_round_table_place(float centre[3], float* radius, float* units)
+    {
+        if (!g_round_rim_valid || !vr_diorama_round() || !centre ||
+            !radius || !units)
+            return false;
+        for (int k = 0; k < 3; ++k)
+            centre[k] = g_round_rim[k];
+        *radius = g_round_rim[3];
+        *units = g_round_rim[4];
+        return true;
+    }
+
+    unsigned vr_diorama_cylinder(float (*out)[3], unsigned max)
+    {
+        // Game world, on the board's centre (the anchor the board seat is
+        // placed from, which follows Lara on its leash), so the table stays
+        // fixed in the room while the world scrolls through it. Its floor
+        // at her feet; no top (a cap 20 table metres up closes the volume).
+        // Sized in table metres.
+        const unsigned sides = 48;
+        if (!out || !vr_diorama_round() || max < sides * 12)
+            return 0;
+        float lara[3], anchor[3], units = 0.0f;
+        if (!camera_lara_root(lara) || !camera_board_anchor(anchor, &units))
+            return 0;
+        lara[0] = anchor[0];
+        lara[1] = anchor[1];
+        const float radius = 0.5f * config().board_round_diameter * units;
+        const float below = config().board_round_below * units;
+        const float height = below + 20.0f * units;
+        if (!(radius > 1.0f) || !(height > 1.0f) || !std::isfinite(radius))
+            return 0;
+        // Up and down eased over about half a second, so a jump or a ledge
+        // does not bounce the table. A big jump (a new area) snaps.
+        static float centre[3]{};
+        static bool placed = false;
+        static DWORD at = 0;
+        const DWORD now = GetTickCount();
+        const float dz = lara[2] - centre[2];
+        if (!placed || fabsf(dz) > 4.0f * height ||
+            fabsf(lara[0] - centre[0]) > 20.0f * radius ||
+            fabsf(lara[1] - centre[1]) > 20.0f * radius)
+        {
+            centre[2] = lara[2];
+            placed = true;
+        }
+        else
+        {
+            const float dt = fminf(0.1f, (now - at) * 0.001f);
+            centre[2] += dz * (1.0f - expf(-dt / 0.5f));
+        }
+        at = now;
+        centre[0] = lara[0];
+        centre[1] = lara[1];
+        const float bottom = centre[2] - below;
+        const float top = bottom + height;
+        g_round_rim[0] = centre[0];
+        g_round_rim[1] = centre[1];
+        g_round_rim[2] = centre[2];
+        g_round_rim[3] = radius;
+        g_round_rim[4] = units;
+        g_round_rim_valid = true;
+        // The cut planes (see cut_planes_for_draw): tangent to the table,
+        // spread over the arc facing the head, from the edge seen on one
+        // side to the edge seen on the other. None with the head over the
+        // table itself.
+        g_cut_world_count = 0;
+        {
+            Mat4 v_inv{};
+            const float wide = radius * 1.03f + 0.01f * units;
+            if (main_camera_wc_inverse(&v_inv))
+            {
+                const float hx = v_inv.m[3][0] - centre[0];
+                const float hy = v_inv.m[3][1] - centre[1];
+                const float d = sqrtf(hx * hx + hy * hy);
+                if (std::isfinite(d) && d > wide * 1.02f)
+                {
+                    const float facing = atan2f(hy, hx);
+                    const float half = acosf(wide / d);
+                    for (unsigned k = 0; k < 6; ++k)
+                    {
+                        const float a = facing - half +
+                                        2.0f * half * (float)k / 5.0f;
+                        const float nx = cosf(a), ny = sinf(a);
+                        // Kept where wide - n . (p - centre) >= 0.
+                        g_cut_world[k][0] = -nx;
+                        g_cut_world[k][1] = -ny;
+                        g_cut_world[k][2] = 0.0f;
+                        g_cut_world[k][3] = wide + nx * centre[0] +
+                                            ny * centre[1];
+                    }
+                    g_cut_world_count = 6;
+                    g_cut_world_at = GetTickCount();
+                }
+            }
+            static int reported = -1;
+            if ((g_cut_world_count != 0) != (reported == 1))
+            {
+                reported = g_cut_world_count ? 1 : 0;
+                log("diorama: round table cut planes %s", reported
+                    ? "on -- the world between you and the table is not drawn"
+                    : "off (head over the table, or no camera)");
+            }
+        }
+        float rim[2][sides][3];
+        float cap[2][3] = { { centre[0], centre[1], bottom },
+                            { centre[0], centre[1], top } };
+        for (int level = 0; level < 2; ++level)
+            for (unsigned i = 0; i < sides; ++i)
+            {
+                const float a = 6.2831853f * (float)i / (float)sides;
+                rim[level][i][0] = centre[0] + radius * cosf(a);
+                rim[level][i][1] = centre[1] + radius * sinf(a);
+                rim[level][i][2] = level ? top : bottom;
+            }
+        // One consistent winding all round (outward faces one way), so
+        // the stencil count is +1 or -1 inside whichever way it projects.
+        unsigned used = 0;
+        const auto put = [&](const float* p)
+        {
+            for (int k = 0; k < 3; ++k)
+                out[used][k] = p[k];
+            ++used;
+        };
+        for (unsigned i = 0; i < sides; ++i)
+        {
+            const unsigned j = (i + 1) % sides;
+            put(rim[0][i]); put(rim[1][i]); put(rim[1][j]);
+            put(rim[0][i]); put(rim[1][j]); put(rim[0][j]);
+            put(cap[1]); put(rim[1][j]); put(rim[1][i]);
+            put(cap[0]); put(rim[0][i]); put(rim[0][j]);
+        }
+        return used;
+    }
+
+    bool vr_world_clip_matrix(Eye eye, float out[4][4])
+    {
+        // The most used world-draw depth set-up this frame, else the last
+        // world draw: game world -> this eye's clip, as the world draws.
+        const WorldDrawParts* best = &g_last_world_draw;
+        unsigned most = 0;
+        for (unsigned i = 0; i < g_depth_kind_count; ++i)
+            if (g_depth_kinds[i].count > most)
+            {
+                most = g_depth_kinds[i].count;
+                best = &g_depth_kinds[i].parts;
+            }
+        const WorldDrawParts& w = *best;
+        if (!out || eye == EyeCenter || !w.valid ||
+            GetTickCount() - g_last_world_draw_at > 250)
+            return false;
+        Mat4 v{}, p{};
+        if (!main_camera_wc(&v.m[0][0]) || !invert(w.projection_inv, &p))
+            return false;
+        const Mat4 m = v * p * eye_tail_cached(eye, w.projection,
+            w.projection_inv, w.paused_head);
+        memcpy(out, m.m, sizeof(m.m));
+        return true;
+    }
+
+    void vr_note_draw_viewport_depth(float min_z, float max_z)
+    {
+        if (g_depth_kind_last < 0 || !g_world_draw.valid)
+            return;
+        g_depth_kinds[g_depth_kind_last].min_z = min_z;
+        g_depth_kinds[g_depth_kind_last].max_z = max_z;
+        g_depth_kind_last = -1;
+    }
+
+    bool vr_world_viewport_depth(float* min_z, float* max_z)
+    {
+        unsigned most = 0;
+        int best = -1;
+        for (unsigned i = 0; i < g_depth_kind_count; ++i)
+            if (g_depth_kinds[i].count > most)
+            {
+                most = g_depth_kinds[i].count;
+                best = (int)i;
+            }
+        if (best < 0 || !min_z || !max_z)
+            return false;
+        *min_z = g_depth_kinds[best].min_z;
+        *max_z = g_depth_kinds[best].max_z;
+        return true;
+    }
+
+    void vr_world_depth_kinds_reset()
+    {
+        g_depth_kind_count = 0;
+        g_depth_kind_last = -1;
+    }
+
     unsigned vr_diorama_openings(float (*out)[3], unsigned max,
                                  bool* eye_inside)
     {
@@ -3157,7 +3532,7 @@ namespace trlvr
                                       { 0.12f, 0.02f }, { -0.12f, -0.02f },
                                       { 0.12f, 0.02f }, { -0.12f, 0.02f } };
         const float hw = 0.5f * config().board_diorama_width;
-        const float hd = 0.5f * config().board_diorama_depth;
+        const float hd = diorama_half_depth();
         const float top = -config().board_diorama_below +
                           config().board_diorama_height;
         const float cx = hw + 0.03f, cy = top + 0.03f, t = 0.011f,
@@ -3176,8 +3551,12 @@ namespace trlvr
         // Faded all the way: not drawn at all (user 2026-10-12: a faded
         // handle showed as a black shape over the world).
         const unsigned dark = config().theatre_backdrop & 0xFFFFFFu;
-        const bool show_bar = bar != dark;
-        const bool show_size = size != dark;
+        // On the round table with its tray, the tray's handles are the
+        // move handle (Anniversary user 2026-12-16).
+        const bool show_bar = bar != dark &&
+            !(config().board_diorama_round && config().board_round_base);
+        // The round table has its own size in the panel, no size handle.
+        const bool show_size = size != dark && !config().board_diorama_round;
         if (!show_bar && !show_size)
             return 0;
         for (unsigned i = 0; i < 30; ++i)
@@ -3212,6 +3591,142 @@ namespace trlvr
         }
         return show_size ? 30 : 6;
     }
+
+    // The round table's tray handles (user 2026-12-16: "the handles ...
+    // instead of the 2d bar"), tracking space. The tray is drawn in the
+    // game world (vr_submit, base plate), so each handle -- model (+-1.38,
+    // 0) and (0, +-1.42) disc radii -- goes through the left eye's world
+    // clip to a screen ray, met with the table's floor plane in the room
+    // through the same eye's head clip. Nothing about the two frames'
+    // scales or axes is assumed.
+    namespace
+    {
+        bool g_tray_hover = false;
+        int g_tray_glow = -1;            // the handle to light, or -1
+        // Tray grips (user 2026-12-16): one hand on a handle turns the
+        // board round the table's centre; two hands (one handle or two)
+        // move and lift it.
+        bool g_tray_held[2] = { false, false };
+        int g_tray_handle[2] = { -1, -1 };
+        int g_tray_mode = 0;             // 0 none, 1 turning, 2 moving
+        int g_turn_hand = -1;
+        float g_move_mid[3]{}, g_move_start[3]{};
+        // The spin after a yank (user 2026-12-16: "like the wheel of
+        // fortune"): the hand's turning speed when it lets go, easing off.
+        float g_spin_rate = 0.0f;        // hand-bearing radians a second
+        ULONGLONG g_spin_at = 0;
+        int g_twist_hand = -1;
+        float g_twist_last = 0.0f, g_twist_tray_last = 0.0f;
+        float g_twist_sign = 1.0f, g_twist_cmd = 0.0f, g_twist_seen = 0.0f;
+
+        bool round_tray_handles_tracking(float out[4][3])
+        {
+            if (!vr_diorama_round() || !config().board_round_base ||
+                !g_round_rim_valid)
+                return false;
+            float M[4][4], H[4][4];
+            if (!vr_world_clip_matrix(EyeLeft, M) ||
+                !vr_head_clip_matrix(EyeLeft, H))
+                return false;
+            // The table's floor plane in the head frame (game units) the
+            // head clip takes: its centre and a metre right and forward.
+            float floor_point[3];
+            diorama_point(0.0f, 0.0f, 0.0f, floor_point);
+            float plane[3][3];
+            for (int q = 0; q < 3; ++q)
+            {
+                float t[3];
+                diorama_point(q == 1 ? 1.0f : 0.0f, 0.0f,
+                              q == 2 ? 1.0f : 0.0f, t);
+                Mat34 pose{};
+                pose.m[0][0] = pose.m[1][1] = pose.m[2][2] = 1.0f;
+                pose.m[0][3] = t[0];
+                pose.m[1][3] = t[1];
+                pose.m[2][3] = t[2];
+                Mat4 head;
+                if (!tracking_pose_to_head(pose, &head))
+                    return false;
+                for (int k = 0; k < 3; ++k)
+                    plane[q][k] = head.m[3][k];
+            }
+            float e1[3], e2[3];
+            for (int k = 0; k < 3; ++k)
+            {
+                e1[k] = plane[1][k] - plane[0][k];
+                e2[k] = plane[2][k] - plane[0][k];
+            }
+            const float r = g_round_rim[3] * config().board_round_base_size;
+            const float model[4][2] = { { 1.38f, 0.0f }, { -1.38f, 0.0f },
+                                        { 0.0f, 1.42f }, { 0.0f, -1.42f } };
+            const int rows[3] = { 0, 1, 3 };
+            for (int k = 0; k < 4; ++k)
+            {
+                const float p[4] = { g_round_rim[0] + model[k][0] * r,
+                                     g_round_rim[1] + model[k][1] * r,
+                                     g_round_rim[2], 1.0f };
+                float a[3][3], b[3];
+                for (int n = 0; n < 3; ++n)
+                {
+                    const int j = rows[n];
+                    const float c = p[0] * M[0][j] + p[1] * M[1][j] +
+                                    p[2] * M[2][j] + p[3] * M[3][j];
+                    // plane[0] + right e1 + forward e2, on the ray.
+                    a[n][0] = e1[0] * H[0][j] + e1[1] * H[1][j] +
+                              e1[2] * H[2][j];
+                    a[n][1] = e2[0] * H[0][j] + e2[1] * H[1][j] +
+                              e2[2] * H[2][j];
+                    a[n][2] = -c;
+                    b[n] = -(plane[0][0] * H[0][j] + plane[0][1] * H[1][j] +
+                             plane[0][2] * H[2][j] + H[3][j]);
+                }
+                const auto det3 = [](const float m[3][3]) {
+                    return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
+                           m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+                           m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+                };
+                const float d = det3(a);
+                if (!(fabsf(d) > 1e-12f) || !std::isfinite(d))
+                    return false;
+                float sol[2];
+                for (int col = 0; col < 2; ++col)
+                {
+                    float m[3][3];
+                    for (int n = 0; n < 3; ++n)
+                        for (int q = 0; q < 3; ++q)
+                            m[n][q] = q == col ? b[n] : a[n][q];
+                    sol[col] = det3(m) / d;
+                }
+                if (!std::isfinite(sol[0]) || !std::isfinite(sol[1]))
+                    return false;
+                // Metres right and forward of the table's centre.
+                diorama_point(sol[0], 0.0f, sol[1], out[k]);
+            }
+            static int reports = 0;
+            static DWORD reported_at = 0;
+            if (reports < 4 && GetTickCount() - reported_at > 3000)
+            {
+                ++reports;
+                reported_at = GetTickCount();
+                float dist[4];
+                for (int k = 0; k < 4; ++k)
+                    dist[k] = sqrtf(
+                        (out[k][0] - floor_point[0]) * (out[k][0] - floor_point[0]) +
+                        (out[k][2] - floor_point[2]) * (out[k][2] - floor_point[2]));
+                log("diorama: tray handles at %.2f %.2f %.2f %.2f m from the "
+                    "table's centre (expected %.2f / %.2f)", dist[0], dist[1],
+                    dist[2], dist[3],
+                    1.38f * 0.5f * config().board_round_diameter *
+                        config().board_round_base_size,
+                    1.42f * 0.5f * config().board_round_diameter *
+                        config().board_round_base_size);
+            }
+            return true;
+        }
+    }
+
+    bool vr_round_tray_hover() { return g_tray_hover; }
+    int vr_round_tray_glow() { return g_tray_glow; }
+
 
     void vr_theatre_handle_update(bool left_grip, bool right_grip,
                                   bool claim[2], bool entered[2])
@@ -3274,7 +3789,7 @@ namespace trlvr
                               c ? -config().board_diorama_below +
                                       config().board_diorama_height + 0.03f
                                 : -config().board_diorama_below - 0.03f,
-                              -0.5f * config().board_diorama_depth - 0.01f,
+                              -diorama_half_depth() - 0.01f,
                               resize_tracking);
             else
                 theatre_point(theatre_hw() + 0.03f,
@@ -3288,6 +3803,7 @@ namespace trlvr
             resize_pose.m[1][3] = resize_tracking[1];
             resize_pose.m[2][3] = resize_tracking[2];
             have_resizes[c] = s > 0.0f &&
+                !(board && config().board_diorama_round) &&
                 tracking_pose_to_head(resize_pose, &resize_heads[c]);
         }
         g_move_handle_near = 9.0f;
@@ -3319,20 +3835,102 @@ namespace trlvr
         };
         if (g_resize_drag >= 0 && g_resize_board != board)
             end_resize();
-        float handle_tracking[3];
-        if (board)
-            diorama_handle_point(0.0f, 0.0f, handle_tracking);
-        else
-            theatre_point(0.0f, -hh - 0.07f,
-                          config().cutscene_screen_distance, handle_tracking);
-        Mat34 pose{};
-        pose.m[0][0] = pose.m[1][1] = pose.m[2][2] = 1.0f;
-        pose.m[0][3] = handle_tracking[0];
-        pose.m[1][3] = handle_tracking[1];
-        pose.m[2][3] = handle_tracking[2];
-        Mat4 handle_head;
-        const bool have_handle = s > 0.0f &&
-            tracking_pose_to_head(pose, &handle_head);
+        // The move handle: the bar, or on the round table the tray's four.
+        float handle_points[4][3];
+        const bool tray = board && round_tray_handles_tracking(handle_points);
+        const int handle_count = tray ? 4 : 1;
+        if (!tray)
+        {
+            if (board)
+                diorama_handle_point(0.0f, 0.0f, handle_points[0]);
+            else
+                theatre_point(0.0f, -hh - 0.07f,
+                              config().cutscene_screen_distance,
+                              handle_points[0]);
+        }
+        Mat4 handle_heads[4];
+        bool have_handles[4] = { false, false, false, false };
+        for (int k = 0; k < handle_count; ++k)
+        {
+            Mat34 pose{};
+            pose.m[0][0] = pose.m[1][1] = pose.m[2][2] = 1.0f;
+            pose.m[0][3] = handle_points[k][0];
+            pose.m[1][3] = handle_points[k][1];
+            pose.m[2][3] = handle_points[k][2];
+            have_handles[k] = s > 0.0f &&
+                tracking_pose_to_head(pose, &handle_heads[k]);
+        }
+        // The tray's handles are bars, not points (user 2026-12-16: hands
+        // wide on one handle were out of reach): each is a segment along
+        // the rim, about a third of a disc radius each way.
+        Mat4 bar_ends[4][2];
+        bool have_bars[4] = { false, false, false, false };
+        if (tray)
+        {
+            float centre[3];
+            diorama_point(0.0f, 0.0f, 0.0f, centre);
+            const float half = 0.36f * 0.5f * config().board_round_diameter *
+                               config().board_round_base_size;
+            for (int k = 0; k < 4; ++k)
+            {
+                float rx = handle_points[k][0] - centre[0];
+                float rz = handle_points[k][2] - centre[2];
+                const float len = sqrtf(rx * rx + rz * rz);
+                if (!(len > 1e-4f))
+                    continue;
+                rx /= len;
+                rz /= len;
+                have_bars[k] = true;
+                for (int e = 0; e < 2; ++e)
+                {
+                    const float sgn = e ? half : -half;
+                    Mat34 pose{};
+                    pose.m[0][0] = pose.m[1][1] = pose.m[2][2] = 1.0f;
+                    pose.m[0][3] = handle_points[k][0] - rz * sgn;
+                    pose.m[1][3] = handle_points[k][1];
+                    pose.m[2][3] = handle_points[k][2] + rx * sgn;
+                    have_bars[k] = have_bars[k] && s > 0.0f &&
+                        tracking_pose_to_head(pose, &bar_ends[k][e]);
+                }
+            }
+        }
+        // Squared distance (metres) from a head-frame point to handle k:
+        // its bar on the tray, else its point.
+        const auto handle_d2 = [&](const float* p, int k) {
+            if (tray && have_bars[k])
+            {
+                float ab[3], ap[3];
+                float ab2 = 0.0f, t = 0.0f;
+                for (int q = 0; q < 3; ++q)
+                {
+                    ab[q] = (bar_ends[k][1].m[3][q] - bar_ends[k][0].m[3][q]) / s;
+                    ap[q] = (p[q] - bar_ends[k][0].m[3][q]) / s;
+                    ab2 += ab[q] * ab[q];
+                    t += ab[q] * ap[q];
+                }
+                t = ab2 > 1e-9f ? fminf(1.0f, fmaxf(0.0f, t / ab2)) : 0.0f;
+                float d2 = 0.0f;
+                for (int q = 0; q < 3; ++q)
+                {
+                    const float d = ap[q] - ab[q] * t;
+                    d2 += d * d;
+                }
+                return d2;
+            }
+            float d2 = 0.0f;
+            for (int q = 0; q < 3; ++q)
+            {
+                const float d = (p[q] - handle_heads[k].m[3][q]) / s;
+                d2 += d * d;
+            }
+            return d2;
+        };
+        float hand_at[2][3]{};
+        bool hand_at_ok[2] = { false, false };
+        g_tray_glow = -1;
+        for (int hand = 0; hand < 2; ++hand)
+            if (tray && g_tray_held[hand] && g_tray_glow < 0)
+                g_tray_glow = g_tray_handle[hand];
         for (int hand = 0; hand < 2; ++hand)
         {
             const bool left = hand == 0;
@@ -3365,23 +3963,39 @@ namespace trlvr
                 return d2;
             };
             bool near_handle = false;
-            if (have_handle && have_tip)
+            int near_index = -1;
+            float near_best = 0.10f * 0.10f;
+            for (int h = 0; h < handle_count; ++h)
             {
-                const float d2 = tip_d2(handle_head);
-                near_handle = d2 < 0.10f * 0.10f;
-                g_move_handle_near = fminf(g_move_handle_near, sqrtf(d2));
-            }
-            if (have_handle && have_palm)
-            {
-                float d2 = 0.0f;
-                for (int k = 0; k < 3; ++k)
+                if (!have_handles[h])
+                    continue;
+                if (have_tip)
                 {
-                    const float d = (palm[k] - handle_head.m[3][k]) / s;
-                    d2 += d * d;
+                    const float d2 = handle_d2(tip, h);
+                    if (d2 < near_best)
+                    {
+                        near_best = d2;
+                        near_index = h;
+                    }
+                    near_handle = near_handle || d2 < 0.10f * 0.10f;
+                    g_move_handle_near = fminf(g_move_handle_near,
+                                               sqrtf(d2));
                 }
-                near_handle = near_handle || d2 < 0.10f * 0.10f;
-                g_move_handle_near = fminf(g_move_handle_near, sqrtf(d2));
+                if (have_palm)
+                {
+                    const float d2 = handle_d2(palm, h);
+                    if (d2 < near_best)
+                    {
+                        near_best = d2;
+                        near_index = h;
+                    }
+                    near_handle = near_handle || d2 < 0.10f * 0.10f;
+                    g_move_handle_near = fminf(g_move_handle_near,
+                                               sqrtf(d2));
+                }
             }
+            if (tray && near_index >= 0 && g_tray_glow < 0)
+                g_tray_glow = near_index;
             bool near_resize = false;
             int near_corner = 0;
             float corner_best = 0.10f * 0.10f;
@@ -3429,6 +4043,8 @@ namespace trlvr
             const Mat34& cm =
                 g_tracked_poses[index].mDeviceToAbsoluteTracking;
             const float at[3] = { cm.m[0][3], cm.m[1][3], cm.m[2][3] };
+            memcpy(hand_at[hand], at, sizeof(at));
+            hand_at_ok[hand] = true;
             // The size handle (before the move bar: the nearer one wins
             // only if both are in reach, which they are not).
             if (pressed && near_resize && g_resize_drag < 0 &&
@@ -3504,6 +4120,24 @@ namespace trlvr
                 }
                 continue;
             }
+            // The tray: a second hand on a handle twists it -- the board
+            // turns round the table's centre.
+            if (tray)
+            {
+                if (pressed && near_handle && near_index >= 0 &&
+                    !g_tray_held[hand])
+                {
+                    g_tray_held[hand] = true;
+                    g_tray_handle[hand] = near_index;
+                    log("diorama: %s hand took tray handle %d",
+                        left ? "left" : "right", near_index);
+                }
+                if (g_tray_held[hand] && !grips[hand])
+                    g_tray_held[hand] = false;
+                if (g_tray_held[hand])
+                    claim[hand] = true;
+                continue;
+            }
             if (pressed && near_handle && g_theatre_drag < 0)
             {
                 g_theatre_drag = hand;
@@ -3522,6 +4156,14 @@ namespace trlvr
                 continue;
             }
             claim[hand] = true;
+            if (g_twist_hand >= 0)
+            {
+                // Twisting: no move; it carries on from here afterwards.
+                memcpy(g_theatre_drag_hand, at, sizeof(at));
+                memcpy(g_theatre_drag_offset, offset,
+                       sizeof(g_theatre_drag_offset));
+                continue;
+            }
             const float dx = at[0] - g_theatre_drag_hand[0];
             const float dy = at[1] - g_theatre_drag_hand[1];
             const float dz = at[2] - g_theatre_drag_hand[2];
@@ -3530,6 +4172,135 @@ namespace trlvr
             offset[1] = g_theatre_drag_offset[1] + dy;
             offset[2] = g_theatre_drag_offset[2] + dx * fx + dz * fz;
         }
+        // The tray: one hand turns the board round the table's centre
+        // (the hand's bearing from it); two move and lift it (their
+        // midpoint). Which way the heading turns the tray is learnt from
+        // the held handle itself: if it went against the hand, the sign
+        // flips.
+        {
+            if (!tray)
+                g_tray_held[0] = g_tray_held[1] = false;
+            for (int hand = 0; hand < 2; ++hand)
+                if (!hand_at_ok[hand])
+                    g_tray_held[hand] = false;
+            const int held = (g_tray_held[0] ? 1 : 0) +
+                             (g_tray_held[1] ? 1 : 0);
+            const int mode = held == 2 ? 2 : held == 1 ? 1 : 0;
+            const int turn_hand = g_tray_held[0] ? 0 : 1;
+            if (g_tray_mode == 2 && (mode != 2))
+            {
+                tune_set_board_offset(g_board_offset);
+                log("diorama: tray moved -- board offset (%+.2f, %+.2f, "
+                    "%+.2f) m saved", g_board_offset[0], g_board_offset[1],
+                    g_board_offset[2]);
+            }
+            const auto wrap = [](float v) {
+                while (v > 3.14159265f) v -= 6.28318531f;
+                while (v < -3.14159265f) v += 6.28318531f;
+                return v;
+            };
+            float centre[3];
+            diorama_point(0.0f, 0.0f, 0.0f, centre);
+            if (mode == 2)
+            {
+                float mid[3];
+                for (int k = 0; k < 3; ++k)
+                    mid[k] = 0.5f * (hand_at[0][k] + hand_at[1][k]);
+                if (g_tray_mode != 2)
+                {
+                    memcpy(g_move_mid, mid, sizeof(mid));
+                    memcpy(g_move_start, g_board_offset, sizeof(mid));
+                }
+                const float dx = mid[0] - g_move_mid[0];
+                const float dy = mid[1] - g_move_mid[1];
+                const float dz = mid[2] - g_move_mid[2];
+                const float fx = g_recentre_forward[0];
+                const float fz = g_recentre_forward[1];
+                g_board_offset[0] = g_move_start[0] + dx * -fz + dz * fx;
+                g_board_offset[1] = g_move_start[1] + dy;
+                g_board_offset[2] = g_move_start[2] + dx * fx + dz * fz;
+            }
+            else if (mode == 1)
+            {
+                const float* h = hand_at[turn_hand];
+                const float a = atan2f(h[2] - centre[2], h[0] - centre[0]);
+                const int idx = g_tray_handle[turn_hand];
+                const float t = (idx >= 0 && idx < 4)
+                    ? atan2f(handle_points[idx][2] - centre[2],
+                             handle_points[idx][0] - centre[0]) : 0.0f;
+                if (g_tray_mode != 1 || g_turn_hand != turn_hand)
+                {
+                    g_twist_last = a;
+                    g_twist_tray_last = t;
+                    g_twist_cmd = g_twist_seen = 0.0f;
+                }
+                const float d = wrap(a - g_twist_last);
+                g_twist_last = a;
+                {
+                    // The hand's turning speed, smoothed over ~60 ms.
+                    const ULONGLONG now = GetTickCount64();
+                    const float dt = g_spin_at
+                        ? fminf(0.1f, (now - g_spin_at) * 0.001f) : 0.0f;
+                    g_spin_at = now;
+                    if (dt > 0.0f)
+                    {
+                        const float k = 1.0f - expf(-dt / 0.06f);
+                        g_spin_rate += (d / dt - g_spin_rate) * k;
+                    }
+                }
+                g_twist_seen += wrap(t - g_twist_tray_last);
+                g_twist_tray_last = t;
+                g_twist_cmd += d;
+                camera_board_twist(g_twist_sign * d);
+                if (fabsf(g_twist_cmd) > 0.3f)
+                {
+                    if (g_twist_seen * g_twist_cmd < 0.0f &&
+                        fabsf(g_twist_seen) > 0.1f)
+                    {
+                        g_twist_sign = -g_twist_sign;
+                        log("diorama: the tray turned against the hand -- "
+                            "turn sign flipped");
+                    }
+                    g_twist_cmd = g_twist_seen = 0.0f;
+                }
+            }
+            if (mode == 1 && g_tray_mode != 1)
+            {
+                g_spin_rate = 0.0f;      // a grab stops the spin
+                g_spin_at = 0;
+            }
+            if (mode == 2)
+                g_spin_rate = 0.0f;
+            if (mode == 0)
+            {
+                // Spinning on after the hand let go, slowing over about a
+                // second and a half; a slow release does not spin.
+                const ULONGLONG now = GetTickCount64();
+                const float dt = g_spin_at
+                    ? fminf(0.1f, (now - g_spin_at) * 0.001f) : 0.0f;
+                g_spin_at = now;
+                if (g_tray_mode == 1 && fabsf(g_spin_rate) < 0.6f)
+                    g_spin_rate = 0.0f;
+                if (g_tray_mode == 1 && g_spin_rate != 0.0f)
+                    log("diorama: tray let go spinning at %.1f rad/s",
+                        g_spin_rate);
+                if (g_spin_rate != 0.0f && dt > 0.0f && tray)
+                {
+                    camera_board_twist(g_twist_sign * g_spin_rate * dt);
+                    g_spin_rate *= expf(-dt / 1.5f);
+                    if (fabsf(g_spin_rate) < 0.05f)
+                        g_spin_rate = 0.0f;
+                }
+                if (!tray)
+                    g_spin_rate = 0.0f;
+            }
+            if (mode != g_tray_mode)
+                log("diorama: tray %s", mode == 2 ? "moving (two hands)"
+                    : mode == 1 ? "turning (one hand)" : "let go");
+            g_tray_mode = mode;
+            g_turn_hand = turn_hand;
+        }
+        g_tray_hover = tray && g_tray_glow >= 0;
         // A hand on a handle keeps its grip from the game.
         for (int hand = 0; hand < 2; ++hand)
             if ((g_theatre_handle_hover[hand] || g_resize_hover[hand]) &&

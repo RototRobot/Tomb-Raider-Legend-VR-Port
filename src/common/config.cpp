@@ -48,6 +48,17 @@ namespace trlvr
             { L"vr", L"picture_contrast", L"1" },
             { L"vr", L"picture_follow_game", L"1" },
             { L"vr", L"sharpening", L"0" },
+            { L"vr", L"picture_saturation", L"1" },
+            { L"vr", L"picture_fake_hdr", L"0" },
+            { L"vr", L"picture_temperature", L"0" },
+            { L"vr", L"picture_tint", L"0" },
+            { L"vr", L"picture_vibrance", L"0" },
+            { L"vr", L"picture_lift", L"0" },
+            { L"vr", L"picture_gamma", L"1" },
+            { L"vr", L"picture_gain", L"1" },
+            { L"vr", L"picture_lut", L"" },
+            { L"vr", L"picture_lut_strength", L"1" },
+            { L"vr", L"picture_posterize", L"0" },
             { L"vr", L"movie_widen_4x3", L"1" },
             { L"vr", L"body_soft_sway_hz", L"3.5" },
             { L"vr", L"body_soft_damping", L"0.65" },
@@ -227,6 +238,11 @@ namespace trlvr
             { L"vr", L"gameplay_theatre", L"0" },
             { L"vr", L"theatre_backdrop", L"000000" },
             { L"vr", L"board_diorama", L"0" },
+            { L"vr", L"board_diorama_round", L"0" },
+            { L"vr", L"board_round_diameter", L"0.5" },
+            { L"vr", L"board_round_below", L"0.1" },
+            { L"vr", L"board_round_base", L"1" },
+            { L"vr", L"board_round_base_size", L"1.0" },
             { L"vr", L"board_diorama_width", L"0.6" },
             { L"vr", L"board_diorama_depth", L"0.6" },
             { L"vr", L"board_diorama_height", L"0.45" },
@@ -268,6 +284,7 @@ namespace trlvr
 
             { L"controls", L"controllers", L"1" },
             { L"controls", L"left_handed", L"0" },
+            { L"controls", L"mirror_controls", L"0" },
             { L"controls", L"two_handed_guns", L"1" },
             { L"controls", L"pistol_mode", L"akimbo" },
             { L"controls", L"aim_mode", L"hand" },
@@ -434,6 +451,10 @@ namespace trlvr
             L"; inches tall on a tabletop world); all = start in classic and let\r\n"
             L"; the view switch cycle classic, shoulder, board, first person.\r\n"
             L"third_person_mode = all\r\n"
+            L"; The view the game starts in: first, classic, shoulder or board.\r\n"
+            L"; Left out: first person if first_person = 1, else the third-person\r\n"
+            L"; mode above (classic with all).\r\n"
+            L"; start_view = classic\r\n"
             L"; Seconds the third-person camera position takes to catch up.\r\n"
             L"third_person_smoothing = 0.12\r\n"
             L"; Reset view puts each third-person camera back to these defaults\r\n"
@@ -807,6 +828,17 @@ namespace trlvr
             L"; at the front and top, the rest of the room dark. Box size in\r\n"
             L"; metres; below = how far it reaches under Lara's floor.\r\n"
             L"board_diorama = 0\r\n"
+            L"; 1 = the diorama is a round table instead: only the world\r\n"
+            L"; inside an upright cylinder on the board's centre shows, fixed\r\n"
+            L"; in the room while the world scrolls through it with Lara; no\r\n"
+            L"; top. Diameter and depth under the floor in table metres.\r\n"
+            L"board_diorama_round = 0\r\n"
+            L"board_round_diameter = 0.5\r\n"
+            L"board_round_below = 0.1\r\n"
+            L"; 1 = a base plate (trlvr_models\\round_table_base.travrmesh)\r\n"
+            L"; under the round table; size = its centre disc to the table.\r\n"
+            L"board_round_base = 1\r\n"
+            L"board_round_base_size = 1.0\r\n"
             L"board_diorama_width = 0.6\r\n"
             L"board_diorama_depth = 0.6\r\n"
             L"board_diorama_height = 0.45\r\n"
@@ -916,6 +948,10 @@ namespace trlvr
             L"; 1 = left-handed: long guns and aiming follow the left controller,\r\n"
             L"; the left trigger fires and the right trigger does Action/aim.\r\n"
             L"left_handed = 0\r\n"
+            L"; 1 = swap the controllers' thumbsticks (and stick clicks), face\r\n"
+            L"; buttons and trackpads between hands, for full left-handed play\r\n"
+            L"; together with left_handed. Grips stay with their hand.\r\n"
+            L"mirror_controls = 0\r\n"
             L"; 1 = grip with the free hand near a long gun's front to hold it\r\n"
             L"; two-handed; the gun and aim then pivot toward that hand.\r\n"
             L"two_handed_guns = 1\r\n"
@@ -1186,6 +1222,24 @@ namespace trlvr
         config_set_tp_scale_control(interaction ? 2 : 1);
     }
 
+    void config_set_start_view(int view)
+    {
+        if (view < 0 || view > 3)
+            view = 1;
+        g_config.start_view = view;
+        g_config.first_person = view == 0;
+        static const wchar_t* const kNames[4] = {
+            L"first", L"classic", L"shoulder", L"board" };
+        save_setting(L"vr", L"start_view", kNames[view]);
+        save_setting(L"vr", L"first_person", view == 0 ? L"1" : L"0");
+    }
+
+    void config_set_mirror_controls(bool on)
+    {
+        g_config.mirror_controls = on;
+        save_setting(L"controls", L"mirror_controls", on ? L"1" : L"0");
+    }
+
     void config_set_third_person_mode(int mode)
     {
         g_config.view_cycle_all = mode == 3;
@@ -1380,6 +1434,18 @@ namespace trlvr
                 _wcsicmp(mode, L"shoulder") == 0 ? 1
                 : _wcsicmp(mode, L"board") == 0 ? 2 : 0;
             g_config.view_cycle_all = _wcsicmp(mode, L"all") == 0;
+            wchar_t start[32] = {};
+            GetPrivateProfileStringW(L"vr", L"start_view", L"", start, 32,
+                                     path);
+            g_config.start_view =
+                _wcsicmp(start, L"first") == 0 ? 0
+                : _wcsicmp(start, L"classic") == 0 ? 1
+                : _wcsicmp(start, L"shoulder") == 0 ? 2
+                : _wcsicmp(start, L"board") == 0 ? 3
+                : g_config.first_person ? 0
+                : g_config.view_cycle_all ? 1
+                : g_config.third_person_mode + 1;
+            g_config.first_person = g_config.start_view == 0;
             auto clamp_read = [&](const wchar_t* key, const wchar_t* def,
                                   float lo, float hi, float fallback) {
                 const float v = read_float(L"vr", key, def, path);
@@ -1456,6 +1522,43 @@ namespace trlvr
             ? (value < 0.5f ? 0.5f : value > 2.0f ? 2.0f : value) : 1.0f;
         g_config.picture_follow_game =
             read_bool(L"vr", L"picture_follow_game", true, path);
+        value = read_float(L"vr", L"picture_saturation", L"1", path);
+        g_config.picture_saturation = std::isfinite(value)
+            ? (value < 0.0f ? 0.0f : value > 2.0f ? 2.0f : value) : 1.0f;
+        value = read_float(L"vr", L"picture_fake_hdr", L"0", path);
+        g_config.picture_fake_hdr = std::isfinite(value)
+            ? (value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value) : 0.0f;
+        {
+            auto clamped = [&](const wchar_t* key, const wchar_t* fallback,
+                               float low, float high, float def) {
+                const float v = read_float(L"vr", key, fallback, path);
+                return std::isfinite(v) ? (v < low ? low : v > high ? high : v)
+                                        : def;
+            };
+            g_config.picture_temperature =
+                clamped(L"picture_temperature", L"0", -1.0f, 1.0f, 0.0f);
+            g_config.picture_tint =
+                clamped(L"picture_tint", L"0", -1.0f, 1.0f, 0.0f);
+            g_config.picture_vibrance =
+                clamped(L"picture_vibrance", L"0", -1.0f, 1.0f, 0.0f);
+            g_config.picture_lift =
+                clamped(L"picture_lift", L"0", -0.5f, 0.5f, 0.0f);
+            g_config.picture_gamma =
+                clamped(L"picture_gamma", L"1", 0.5f, 2.0f, 1.0f);
+            g_config.picture_gain =
+                clamped(L"picture_gain", L"1", 0.5f, 2.0f, 1.0f);
+            g_config.picture_lut_strength =
+                clamped(L"picture_lut_strength", L"1", 0.0f, 1.0f, 1.0f);
+            g_config.picture_posterize =
+                clamped(L"picture_posterize", L"0", 0.0f, 32.0f, 0.0f);
+            GetPrivateProfileStringW(L"vr", L"picture_lut", L"",
+                                     g_config.picture_lut, MAX_PATH, path);
+            // A bare file name inside trlvr_luts, nothing else.
+            if (wcschr(g_config.picture_lut, L'\\') ||
+                wcschr(g_config.picture_lut, L'/') ||
+                wcsstr(g_config.picture_lut, L".."))
+                g_config.picture_lut[0] = L'\0';
+        }
         value = read_float(L"vr", L"sharpening", L"0", path);
         g_config.sharpening = std::isfinite(value)
             ? (value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value) : 0.0f;
@@ -1682,6 +1785,24 @@ namespace trlvr
             read_bool(L"vr", L"gameplay_theatre", false, path);
         g_config.board_diorama =
             read_bool(L"vr", L"board_diorama", false, path);
+        g_config.board_diorama_round =
+            read_bool(L"vr", L"board_diorama_round", false, path);
+        {
+            const float d = read_float(L"vr", L"board_round_diameter",
+                                       L"0.5", path);
+            g_config.board_round_diameter =
+                std::isfinite(d) && d >= 0.05f && d <= 5.0f ? d : 0.5f;
+            const float b = read_float(L"vr", L"board_round_below", L"0.1",
+                                       path);
+            g_config.board_round_below =
+                std::isfinite(b) && b >= 0.0f && b <= 2.0f ? b : 0.1f;
+            g_config.board_round_base =
+                read_bool(L"vr", L"board_round_base", true, path);
+            const float s = read_float(L"vr", L"board_round_base_size",
+                                       L"1.0", path);
+            g_config.board_round_base_size =
+                std::isfinite(s) && s >= 0.3f && s <= 4.0f ? s : 1.0f;
+        }
         {
             const wchar_t* keys[4] = { L"board_diorama_width",
                 L"board_diorama_depth", L"board_diorama_height",
@@ -1840,6 +1961,8 @@ namespace trlvr
         }
         g_config.left_handed =
             read_bool(L"controls", L"left_handed", false, path);
+        g_config.mirror_controls =
+            read_bool(L"controls", L"mirror_controls", false, path);
         g_config.two_handed_guns =
             read_bool(L"controls", L"two_handed_guns", true, path);
         {

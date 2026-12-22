@@ -124,6 +124,13 @@ IDirect3DVR9 : public IUnknown {
 struct D3D9_VR_STEREO_DRAW {
   D3DVIEWPORT9     Viewport[2];
   float            VsC0[2][16];      // c0..c3 for each eye
+  // User clip planes that differ per eye (TRA VR round table, 2026-12-15):
+  // slots ClipPlaneFirst .. + ClipPlaneCount - 1 take ClipPlanes[eye] for
+  // that eye's draw and get their values back afterwards. The caller
+  // enables them (D3DRS_CLIPPLANEENABLE). Count 0: none.
+  UINT             ClipPlaneFirst;
+  UINT             ClipPlaneCount;
+  float            ClipPlanes[2][6][4];
 };
 
 MIDL_INTERFACE("6f2c9e1b-8d4a-4c7e-9b3f-1a5d7e2c4b90")

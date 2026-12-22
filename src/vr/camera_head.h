@@ -109,6 +109,9 @@ namespace trlvr
     // Board view with its own heading (board_follow_lara off): the right
     // stick turns the board instead of orbiting the game camera.
     bool camera_board_owns_heading();
+    // Round table: turn the board's heading by this much (the tray's
+    // handles), on the next camera frame.
+    void camera_board_twist(float radians);
     // How much a drawn third-person hand's palm faces up (-2 unknown).
     float camera_palm_up(int hand);
     // A third-person hand's index fingertip as drawn (Lara's bone, or the
@@ -148,6 +151,16 @@ namespace trlvr
     bool camera_roomscale_walk_keys(bool dir[4]);
     // Held by a pinch (not standing on a palm, where she may walk).
     bool camera_board_pluck_carried();
+    // Lara's instance position (game world, z up; her feet), false if none.
+    bool camera_lara_root(float out[3]);
+    // Board view (mode 2): the table's centre in the game world (follows
+    // Lara on the leash) and one table metre in world units.
+    bool camera_board_anchor(float out[3], float* table_units);
+    bool camera_round_table_active();
+    // Board mode: 1 = Lara, 2 = an instance linked to her, while she is
+    // drawn away from her real position (held, thrown, on a palm, arm
+    // lead); else 0. The object cull skips its frustum test for these.
+    int camera_board_carry_visibility_class(void* instance);
     // Developer pose tools ([developer] board_pose_debug = 1; keys read in
     // tune.cpp): 0 next finger chain, 1 finger curl on/off, 2 next curl
     // axis, 3 next / 4 previous dangle animation (board_dangle_anim);

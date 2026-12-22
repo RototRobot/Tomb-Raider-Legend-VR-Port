@@ -1633,6 +1633,34 @@ namespace trlvr
         // per frame, before the interface.
         bool g_diorama_drawn = false;
 
+        // The round table's base plate (from Anniversary; the user's own
+        // Meshy model "Ancient Adventurer's Tray"): the fourth model beside
+        // the pouch items, its centre disc radius 1 and top at 0, z up
+        // (tools\base_plate_convert.py); lit once from above into the
+        // vertex colour. base_plate_ready binds its buffers and texture.
+        struct PlateVertex
+        {
+            float x, y, z;
+            DWORD colour;
+            float u, v;
+        };
+        bool base_plate_ready(unsigned* vertex_count, unsigned* triangles);
+        // Binds its buffers; again before every draw, as any *UP draw in
+        // between leaves stream 0 and the indices unset (Anniversary
+        // 2026-12-15: the plate covered no pixels at all).
+        void base_plate_bind();
+        // The hole's mask (alpha 0 inside a circle of radius 0.25 about
+        // the texture's centre) and a top-facing triangle of the plate
+        // (model space) to tell which way its front faces wind on screen.
+        IDirect3DTexture9* base_plate_mask();
+        // A handle's glow mask: alpha where 1.25..1.65 disc radii out and
+        // within 35 degrees of +u (the texture spans +-2 disc radii).
+        IDirect3DTexture9* base_plate_glow_mask();
+        const float (*base_plate_top())[3];
+        // A stencil value that the dark's test (kRoundBase, mask 0x83)
+        // shares but the world inside (base +-1) and the hands do not.
+        const unsigned kRoundPlate = 0x82;
+
         void draw_diorama(IDirect3DSurface9* target)
         {
             if (g_diorama_drawn || target || !g_device ||
@@ -1698,6 +1726,8 @@ namespace trlvr
             g_device->SetRenderState(D3DRS_STENCILENABLE, TRUE);
             g_device->SetRenderState(D3DRS_STENCILFAIL, D3DSTENCILOP_KEEP);
             g_device->SetRenderState(D3DRS_STENCILZFAIL, D3DSTENCILOP_KEEP);
+            g_device->SetRenderState(D3DRS_DEPTHBIAS, 0);
+            g_device->SetRenderState(D3DRS_SLOPESCALEDEPTHBIAS, 0);
             g_device->SetTextureStageState(0, D3DTSS_COLOROP,
                                            D3DTOP_SELECTARG2);
             g_device->SetTextureStageState(0, D3DTSS_COLORARG2,
@@ -1710,8 +1740,130 @@ namespace trlvr
             g_device->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
             const bool began = SUCCEEDED(g_device->BeginScene());
             const unsigned mark = kTheatreHandStencil + 1;
+            // Round table (from Anniversary): the world is kept only where
+            // the scene's own depth lies inside a closed cylinder -- the
+            // stencil-volume count (z-fail, so it holds with the eye inside
+            // too): every pixel but a hand's is set to kRoundBase, then the
+            // cylinder's faces of one winding add 1 where the scene is in
+            // front of them and the other winding's subtract 1. Inside ends
+            // at base +-1, outside (and sky) at base, which goes dark. The
+            // cylinder is drawn with the world draws' own projection and
+            // viewport depth range, so its depth matches the depth buffer.
+            const unsigned kRoundBase = 0xDA;   // 0x5A | 0x80
+            static float cylinder[600][3];
+            unsigned cylinder_count = 0;
+            D3DMATRIX world_clip[2]{};
+            const bool world_chain = vr_diorama_round() &&
+                vr_world_clip_matrix(EyeLeft, world_clip[0].m) &&
+                vr_world_clip_matrix(EyeRight, world_clip[1].m);
+            if (world_chain)
+                cylinder_count = vr_diorama_cylinder(cylinder, 600);
+            float world_min_z = 0.0f, world_max_z = 1.0f;
+            if (world_chain && (!vr_world_viewport_depth(&world_min_z,
+                                                        &world_max_z) ||
+                                !(world_max_z > world_min_z)))
+            {
+                world_min_z = 0.0f;
+                world_max_z = 1.0f;
+            }
+            const bool round = cylinder_count >= 3;
+            {
+                static int round_reported = -1;
+                if (vr_diorama_round() && round_reported != int(round))
+                {
+                    round_reported = int(round);
+                    if (round)
+                        log("diorama: round table on the board's centre, cut "
+                            "against the scene depth in the world draws' own "
+                            "projection (%u triangles)", cylinder_count / 3);
+                    else
+                        log("diorama: round table waiting -- %s; the box is "
+                            "drawn meanwhile", !world_chain
+                            ? "no recent world draw to project with"
+                            : "no cylinder (Lara's position or the size)");
+                }
+            }
+            struct FlatVertex { float x, y, z, rhw; DWORD colour; };
+            const float w = (float)desc.Width, h = (float)desc.Height;
+            // A full-target quad as two listed triangles: drawn as a strip,
+            // only the first triangle reached the target in some sessions
+            // (Anniversary round probes, 2026-12-15).
+            const auto draw_full = [](const FlatVertex* c)
+            {
+                const FlatVertex list[6] = { c[0], c[1], c[2],
+                                             c[1], c[3], c[2] };
+                g_device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, list,
+                                          sizeof(FlatVertex));
+            };
+            if (round)
+            {
+                const FlatVertex all[4] = {
+                    { -0.5f, -0.5f, 0.0f, 1.0f, 0u },
+                    { w - 0.5f, -0.5f, 0.0f, 1.0f, 0u },
+                    { -0.5f, h - 0.5f, 0.0f, 1.0f, 0u },
+                    { w - 0.5f, h - 0.5f, 0.0f, 1.0f, 0u } };
+                // A. Base everywhere but the hands (compared on the low
+                //    seven bits, written whole).
+                const D3DVIEWPORT9 whole = { 0, 0, desc.Width, desc.Height,
+                                             0.0f, 1.0f };
+                g_device->SetViewport(&whole);
+                g_device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
+                g_device->SetRenderState(D3DRS_ZENABLE, FALSE);
+                g_device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+                g_device->SetRenderState(D3DRS_COLORWRITEENABLE, 0);
+                g_device->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_NOTEQUAL);
+                g_device->SetRenderState(D3DRS_STENCILREF, kRoundBase);
+                g_device->SetRenderState(D3DRS_STENCILMASK, 0x7F);
+                g_device->SetRenderState(D3DRS_STENCILWRITEMASK, 0xFF);
+                g_device->SetRenderState(D3DRS_STENCILPASS,
+                                         D3DSTENCILOP_REPLACE);
+                draw_full(all);
+                // B. The count, per eye, depth-tested against the scene.
+                static SurroundVertex vertices[600];
+                for (unsigned i = 0; i < cylinder_count; ++i)
+                    vertices[i] = { cylinder[i][0], cylinder[i][1],
+                                    cylinder[i][2], 0xFFFFFFFFu };
+                g_device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
+                g_device->SetRenderState(D3DRS_ZENABLE, TRUE);
+                g_device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+                g_device->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_NOTEQUAL);
+                g_device->SetRenderState(D3DRS_STENCILREF,
+                                         kTheatreHandStencil);
+                g_device->SetRenderState(D3DRS_STENCILMASK, 0xFF);
+                g_device->SetRenderState(D3DRS_STENCILPASS,
+                                         D3DSTENCILOP_KEEP);
+                D3DMATRIX identity{};
+                identity._11 = identity._22 = identity._33 =
+                    identity._44 = 1.0f;
+                g_device->SetTransform(D3DTS_WORLD, &identity);
+                g_device->SetTransform(D3DTS_VIEW, &identity);
+                const DWORD eye_width = desc.Width / 2;
+                for (int eye_index = 0; eye_index < 2; ++eye_index)
+                {
+                    const D3DVIEWPORT9 viewport = {
+                        eye_width * eye_index, 0, eye_width, desc.Height,
+                        world_min_z, world_max_z };
+                    g_device->SetViewport(&viewport);
+                    g_device->SetTransform(D3DTS_PROJECTION,
+                                           &world_clip[eye_index]);
+                    for (int pass = 0; pass < 2; ++pass)
+                    {
+                        g_device->SetRenderState(D3DRS_CULLMODE,
+                            pass ? D3DCULL_CW : D3DCULL_CCW);
+                        g_device->SetRenderState(D3DRS_STENCILZFAIL,
+                            pass ? D3DSTENCILOP_DECRSAT
+                                 : D3DSTENCILOP_INCRSAT);
+                        g_device->DrawPrimitiveUP(D3DPT_TRIANGLELIST,
+                            cylinder_count / 3, vertices,
+                            sizeof(SurroundVertex));
+                    }
+                }
+                g_device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+                g_device->SetRenderState(D3DRS_STENCILZFAIL,
+                                         D3DSTENCILOP_KEEP);
+            }
             // 1. The openings: stencil only, never over a hand's mark.
-            if (count)
+            if (count && !round)
             {
                 static SurroundVertex vertices[16];
                 for (unsigned i = 0; i < count; ++i)
@@ -1750,8 +1902,6 @@ namespace trlvr
                 }
             }
             // 2. The dark room: full target, depth sealed at 0.
-            struct FlatVertex { float x, y, z, rhw; DWORD colour; };
-            const float w = (float)desc.Width, h = (float)desc.Height;
             const DWORD dark = 0xFF000000u |
                                (config().theatre_backdrop & 0xFFFFFFu);
             const FlatVertex quad[4] = {
@@ -1769,7 +1919,14 @@ namespace trlvr
             g_device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
             g_device->SetRenderState(D3DRS_STENCILWRITEMASK, 0);
             g_device->SetRenderState(D3DRS_STENCILPASS, D3DSTENCILOP_KEEP);
-            if (inside)
+            if (round)
+            {
+                // Round table: dark where the count stayed at the base.
+                g_device->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_EQUAL);
+                g_device->SetRenderState(D3DRS_STENCILREF, kRoundBase);
+                g_device->SetRenderState(D3DRS_STENCILMASK, 0xFF);
+            }
+            else if (inside)
             {
                 // Inside the box: dark only through the openings.
                 g_device->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_EQUAL);
@@ -1784,8 +1941,355 @@ namespace trlvr
                                          kTheatreHandStencil);
                 g_device->SetRenderState(D3DRS_STENCILMASK, 0xFE);
             }
-            g_device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad,
-                                      sizeof(FlatVertex));
+            draw_full(quad);
+            // Round table: the base plate under the slice, depth tested
+            // against the world inside the table (the dark is first set to
+            // the far depth, so it shows there), marked kRoundPlate.
+            bool plate_drawn = false;
+            unsigned plate_vertices = 0, plate_triangles = 0;
+            float plate_centre[3], plate_radius = 0.0f, plate_units = 0.0f;
+            if (round && config().board_round_base &&
+                vr_round_table_place(plate_centre, &plate_radius,
+                                     &plate_units) &&
+                base_plate_ready(&plate_vertices, &plate_triangles))
+            {
+                // Just inside the far edge: at exactly 1 the quad lay on
+                // the far clip boundary and was dropped (user 2026-12-15:
+                // plate logged as drawn, never seen).
+                const FlatVertex far_quad[4] = {
+                    { -0.5f, -0.5f, 0.9999f, 1.0f, 0 },
+                    { w - 0.5f, -0.5f, 0.9999f, 1.0f, 0 },
+                    { -0.5f, h - 0.5f, 0.9999f, 1.0f, 0 },
+                    { w - 0.5f, h - 0.5f, 0.9999f, 1.0f, 0 } };
+                g_device->SetRenderState(D3DRS_COLORWRITEENABLE, 0);
+                g_device->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_EQUAL);
+                g_device->SetRenderState(D3DRS_STENCILREF, kRoundBase);
+                g_device->SetRenderState(D3DRS_STENCILMASK, 0xFF);
+                g_device->SetRenderState(D3DRS_STENCILWRITEMASK, 0);
+                draw_full(far_quad);
+                g_device->SetRenderState(D3DRS_COLORWRITEENABLE, 0x0F);
+
+                const float s = plate_radius * config().board_round_base_size;
+                D3DMATRIX place{};
+                place._11 = place._22 = place._33 = s;
+                place._44 = 1.0f;
+                place._41 = plate_centre[0];
+                place._42 = plate_centre[1];
+                // Its top at Lara's floor whatever the depth below it
+                // (user 2026-12-15): that only lets the slice show deeper
+                // through the hole.
+                place._43 = plate_centre[2];
+                D3DMATRIX identity{};
+                identity._11 = identity._22 = identity._33 =
+                    identity._44 = 1.0f;
+                g_device->SetTransform(D3DTS_WORLD, &place);
+                g_device->SetTransform(D3DTS_VIEW, &identity);
+                g_device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+                g_device->SetRenderState(D3DRS_ZENABLE, TRUE);
+                g_device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+                g_device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+                g_device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+                g_device->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_ALWAYS);
+                g_device->SetRenderState(D3DRS_STENCILREF, kRoundPlate);
+                g_device->SetRenderState(D3DRS_STENCILWRITEMASK, 0xFF);
+                g_device->SetRenderState(D3DRS_STENCILPASS,
+                                         D3DSTENCILOP_REPLACE);
+                g_device->SetTextureStageState(0, D3DTSS_COLOROP,
+                                               D3DTOP_MODULATE);
+                g_device->SetTextureStageState(0, D3DTSS_COLORARG1,
+                                               D3DTA_TEXTURE);
+                g_device->SetTextureStageState(0, D3DTSS_COLORARG2,
+                                               D3DTA_DIFFUSE);
+                g_device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
+                g_device->SetTextureStageState(0,
+                    D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+                g_device->SetSamplerState(0, D3DSAMP_MINFILTER,
+                                          D3DTEXF_LINEAR);
+                g_device->SetSamplerState(0, D3DSAMP_MAGFILTER,
+                                          D3DTEXF_LINEAR);
+                g_device->SetSamplerState(0, D3DSAMP_MIPFILTER,
+                                          D3DTEXF_LINEAR);
+                g_device->SetSamplerState(0, D3DSAMP_ADDRESSU,
+                                          D3DTADDRESS_WRAP);
+                g_device->SetSamplerState(0, D3DSAMP_ADDRESSV,
+                                          D3DTADDRESS_WRAP);
+                g_device->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
+                // The hole (user 2026-12-15: "a hole cut out in it with the
+                // game content [in] the blue circle"): stage 1 reads a
+                // circle mask at the pixel's own world x, y (camera-space
+                // position, the view being identity), alpha-tested away
+                // inside the table's radius -- exact per pixel.
+                IDirect3DTexture9* mask = base_plate_mask();
+                if (mask)
+                {
+                    const float k = 1.0f / (4.0f * plate_radius);
+                    D3DMATRIX to_mask{};
+                    to_mask._11 = k;
+                    to_mask._22 = k;
+                    to_mask._41 = 0.5f - plate_centre[0] * k;
+                    to_mask._42 = 0.5f - plate_centre[1] * k;
+                    to_mask._33 = to_mask._44 = 1.0f;
+                    g_device->SetTexture(1, mask);
+                    g_device->SetTransform(D3DTS_TEXTURE1, &to_mask);
+                    g_device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX,
+                        D3DTSS_TCI_CAMERASPACEPOSITION);
+                    g_device->SetTextureStageState(1,
+                        D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
+                    g_device->SetTextureStageState(1, D3DTSS_COLOROP,
+                                                   D3DTOP_SELECTARG1);
+                    g_device->SetTextureStageState(1, D3DTSS_COLORARG1,
+                                                   D3DTA_CURRENT);
+                    g_device->SetTextureStageState(1, D3DTSS_ALPHAOP,
+                                                   D3DTOP_SELECTARG1);
+                    g_device->SetTextureStageState(1, D3DTSS_ALPHAARG1,
+                                                   D3DTA_TEXTURE);
+                    g_device->SetTextureStageState(2, D3DTSS_COLOROP,
+                                                   D3DTOP_DISABLE);
+                    g_device->SetTextureStageState(2, D3DTSS_ALPHAOP,
+                                                   D3DTOP_DISABLE);
+                    g_device->SetSamplerState(1, D3DSAMP_MINFILTER,
+                                              D3DTEXF_LINEAR);
+                    g_device->SetSamplerState(1, D3DSAMP_MAGFILTER,
+                                              D3DTEXF_LINEAR);
+                    g_device->SetSamplerState(1, D3DSAMP_MIPFILTER,
+                                              D3DTEXF_NONE);
+                    g_device->SetSamplerState(1, D3DSAMP_ADDRESSU,
+                                              D3DTADDRESS_CLAMP);
+                    g_device->SetSamplerState(1, D3DSAMP_ADDRESSV,
+                                              D3DTADDRESS_CLAMP);
+                    g_device->SetSamplerState(1, D3DSAMP_SRGBTEXTURE, FALSE);
+                    g_device->SetTextureStageState(0, D3DTSS_ALPHAOP,
+                                                   D3DTOP_SELECTARG2);
+                    g_device->SetTextureStageState(0, D3DTSS_ALPHAARG2,
+                                                   D3DTA_DIFFUSE);
+                    g_device->SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);
+                    g_device->SetRenderState(D3DRS_ALPHAREF, 0x80);
+                    g_device->SetRenderState(D3DRS_ALPHAFUNC,
+                                             D3DCMP_GREATEREQUAL);
+                }
+                // Which way the plate's front faces wind on screen: a top
+                // face (the head is above the table) through the left eye.
+                D3DCULL cull_back = D3DCULL_NONE, cull_front = D3DCULL_NONE;
+                {
+                    const float (*top)[3] = base_plate_top();
+                    float sx[3], sy[3];
+                    bool ok_winding = top != nullptr;
+                    for (int v = 0; ok_winding && v < 3; ++v)
+                    {
+                        const float p[4] = { top[v][0] * s + place._41,
+                                             top[v][1] * s + place._42,
+                                             top[v][2] * s + place._43,
+                                             1.0f };
+                        float c[4];
+                        for (int j = 0; j < 4; ++j)
+                            c[j] = p[0] * world_clip[0].m[0][j] +
+                                   p[1] * world_clip[0].m[1][j] +
+                                   p[2] * world_clip[0].m[2][j] +
+                                   p[3] * world_clip[0].m[3][j];
+                        if (!(c[3] > 1e-4f))
+                            ok_winding = false;
+                        else
+                        {
+                            sx[v] = c[0] / c[3];
+                            sy[v] = -c[1] / c[3];
+                        }
+                    }
+                    if (ok_winding)
+                    {
+                        const float cross = (sx[1] - sx[0]) * (sy[2] - sy[0]) -
+                                            (sy[1] - sy[0]) * (sx[2] - sx[0]);
+                        // Positive: clockwise on screen (y down).
+                        cull_front = cross > 0.0f ? D3DCULL_CCW : D3DCULL_CW;
+                        cull_back = cross > 0.0f ? D3DCULL_CW : D3DCULL_CCW;
+                    }
+                }
+                const DWORD eye_width = desc.Width / 2;
+                base_plate_bind();
+                // The plinth's inside, seen through the hole, black (its
+                // back faces); then its outside, textured.
+                for (int pass = cull_back == D3DCULL_NONE ? 1 : 0; pass < 2;
+                     ++pass)
+                {
+                    g_device->SetRenderState(D3DRS_CULLMODE,
+                                             pass ? cull_front : cull_back);
+                    if (pass == 0)
+                    {
+                        g_device->SetRenderState(D3DRS_TEXTUREFACTOR,
+                                                 0xFF000000u);
+                        g_device->SetTextureStageState(0, D3DTSS_COLOROP,
+                                                       D3DTOP_SELECTARG1);
+                        g_device->SetTextureStageState(0, D3DTSS_COLORARG1,
+                                                       D3DTA_TFACTOR);
+                    }
+                    else
+                    {
+                        g_device->SetTextureStageState(0, D3DTSS_COLOROP,
+                                                       D3DTOP_MODULATE);
+                        g_device->SetTextureStageState(0, D3DTSS_COLORARG1,
+                                                       D3DTA_TEXTURE);
+                    }
+                    for (int eye_index = 0; eye_index < 2; ++eye_index)
+                    {
+                        const D3DVIEWPORT9 viewport = {
+                            eye_width * eye_index, 0, eye_width,
+                            desc.Height, world_min_z, world_max_z };
+                        g_device->SetViewport(&viewport);
+                        g_device->SetTransform(D3DTS_PROJECTION,
+                                               &world_clip[eye_index]);
+                        g_device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,
+                            0, 0, plate_vertices, 0, plate_triangles);
+                    }
+                }
+                // The handle a hand is on, lit (user 2026-12-16: "just
+                // the handle glow"): its front faces again, doubled, only
+                // where a second mask -- a sector round that handle's
+                // bearing beyond the tray's rim -- lets them through.
+                const int glow = vr_round_tray_glow();
+                IDirect3DTexture9* glow_mask = base_plate_glow_mask();
+                if (glow >= 0 && glow < 4 && glow_mask && mask &&
+                    cull_front != D3DCULL_NONE)
+                {
+                    const float bearing[4] = { 0.0f, 3.14159265f,
+                                               1.57079633f, -1.57079633f };
+                    const float c = cosf(bearing[glow]);
+                    const float n = sinf(bearing[glow]);
+                    const float k = 1.0f / (4.0f * s);
+                    D3DMATRIX to_glow{};
+                    to_glow._11 = c * k;
+                    to_glow._21 = n * k;
+                    to_glow._41 = 0.5f - (c * place._41 + n * place._42) * k;
+                    to_glow._12 = -n * k;
+                    to_glow._22 = c * k;
+                    to_glow._42 = 0.5f - (-n * place._41 + c * place._42) * k;
+                    to_glow._33 = to_glow._44 = 1.0f;
+                    g_device->SetTexture(1, glow_mask);
+                    g_device->SetTransform(D3DTS_TEXTURE1, &to_glow);
+                    g_device->SetRenderState(D3DRS_CULLMODE, cull_front);
+                    g_device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+                    g_device->SetTextureStageState(0, D3DTSS_COLOROP,
+                                                   D3DTOP_MODULATE2X);
+                    for (int eye_index = 0; eye_index < 2; ++eye_index)
+                    {
+                        const D3DVIEWPORT9 viewport = {
+                            eye_width * eye_index, 0, eye_width,
+                            desc.Height, world_min_z, world_max_z };
+                        g_device->SetViewport(&viewport);
+                        g_device->SetTransform(D3DTS_PROJECTION,
+                                               &world_clip[eye_index]);
+                        g_device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,
+                            0, 0, plate_vertices, 0, plate_triangles);
+                    }
+                    g_device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+                }
+                g_device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+                g_device->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+                g_device->SetTexture(1, nullptr);
+                g_device->SetTextureStageState(1, D3DTSS_COLOROP,
+                                               D3DTOP_DISABLE);
+                g_device->SetTextureStageState(1, D3DTSS_ALPHAOP,
+                                               D3DTOP_DISABLE);
+                g_device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
+                g_device->SetTextureStageState(1,
+                    D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+                g_device->SetTextureStageState(0, D3DTSS_ALPHAOP,
+                                               D3DTOP_SELECTARG2);
+                g_device->SetTexture(0, nullptr);
+                g_device->SetTextureStageState(0, D3DTSS_COLOROP,
+                                               D3DTOP_SELECTARG2);
+                g_device->SetTextureStageState(0, D3DTSS_COLORARG2,
+                                               D3DTA_DIFFUSE);
+                g_device->SetTransform(D3DTS_WORLD, &identity);
+                g_device->SetRenderState(D3DRS_STENCILPASS,
+                                         D3DSTENCILOP_KEEP);
+                g_device->SetRenderState(D3DRS_STENCILWRITEMASK, 0);
+                g_device->SetViewport(&whole);
+                g_device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
+                g_device->SetRenderState(D3DRS_ZFUNC, D3DCMP_ALWAYS);
+                plate_drawn = true;
+                static bool reported = false;
+                if (!reported)
+                {
+                    reported = true;
+                    log("diorama: base plate drawn under the round table "
+                        "(%u vertices, %u triangles, %.0f units across)",
+                        plate_vertices, plate_triangles, 2.0f * s);
+                }
+            }
+            // Round table: its rim, a thin light band at the edge, drawn
+            // only where it is dark (never over the world or a hand) -- or
+            // over the plate, depth tested, when there is one.
+            if (round)
+            {
+                static float rim[600][3];
+                const unsigned rim_count = vr_diorama_rim(rim, 600);
+                if (rim_count >= 3)
+                {
+                    static SurroundVertex rim_vertices[600];
+                    for (unsigned i = 0; i < rim_count; ++i)
+                        rim_vertices[i] = { rim[i][0], rim[i][1], rim[i][2],
+                                            0xFF66D9FFu };
+                    g_device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
+                    g_device->SetRenderState(D3DRS_ZENABLE,
+                                             plate_drawn ? TRUE : FALSE);
+                    g_device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+                    g_device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+                    g_device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+                    g_device->SetRenderState(D3DRS_STENCILFUNC,
+                                             D3DCMP_EQUAL);
+                    g_device->SetRenderState(D3DRS_STENCILREF, kRoundBase);
+                    g_device->SetRenderState(D3DRS_STENCILMASK,
+                                             plate_drawn ? 0x83 : 0xFF);
+                    g_device->SetRenderState(D3DRS_STENCILWRITEMASK, 0);
+                    // It lies on the plate's top: nudged nearer so the two
+                    // do not fight.
+                    {
+                        const float bias = plate_drawn ? -0.0002f : 0.0f;
+                        DWORD bits = 0;
+                        memcpy(&bits, &bias, sizeof(bits));
+                        g_device->SetRenderState(D3DRS_DEPTHBIAS, bits);
+                    }
+                    D3DMATRIX identity{};
+                    identity._11 = identity._22 = identity._33 =
+                        identity._44 = 1.0f;
+                    g_device->SetTransform(D3DTS_WORLD, &identity);
+                    g_device->SetTransform(D3DTS_VIEW, &identity);
+                    const DWORD eye_width = desc.Width / 2;
+                    for (int eye_index = 0; eye_index < 2; ++eye_index)
+                    {
+                        const D3DVIEWPORT9 viewport = {
+                            eye_width * eye_index, 0, eye_width,
+                            desc.Height, world_min_z, world_max_z };
+                        g_device->SetViewport(&viewport);
+                        g_device->SetTransform(D3DTS_PROJECTION,
+                                               &world_clip[eye_index]);
+                        g_device->DrawPrimitiveUP(D3DPT_TRIANGLELIST,
+                            rim_count / 3, rim_vertices,
+                            sizeof(SurroundVertex));
+                    }
+                    g_device->SetViewport(&whole);
+                    g_device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
+                    g_device->SetRenderState(D3DRS_ZENABLE, TRUE);
+                    g_device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+                    g_device->SetRenderState(D3DRS_ZFUNC, D3DCMP_ALWAYS);
+                    g_device->SetRenderState(D3DRS_DEPTHBIAS, 0);
+                }
+            }
+            // The dark the plate did not cover sealed at depth 0 again.
+            if (plate_drawn)
+            {
+                g_device->SetRenderState(D3DRS_COLORWRITEENABLE, 0);
+                g_device->SetRenderState(D3DRS_ZENABLE, TRUE);
+                g_device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+                g_device->SetRenderState(D3DRS_ZFUNC, D3DCMP_ALWAYS);
+                g_device->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_EQUAL);
+                g_device->SetRenderState(D3DRS_STENCILREF, kRoundBase);
+                g_device->SetRenderState(D3DRS_STENCILMASK, 0xFF);
+                g_device->SetRenderState(D3DRS_STENCILWRITEMASK, 0);
+                draw_full(quad);
+                g_device->SetRenderState(D3DRS_COLORWRITEENABLE, 0x0F);
+            }
+            if (vr_diorama_round())
+                vr_world_depth_kinds_reset();
             // The handle bar, drawn exactly like the dark room (same states,
             // screen-space vertices at depth 0), its corners projected per
             // eye here: drawn as a 3D triangle list it never showed (user
@@ -1876,8 +2380,11 @@ namespace trlvr
             g_device->SetRenderState(D3DRS_STENCILMASK, 0xFE);
             g_device->SetRenderState(D3DRS_STENCILWRITEMASK, 0xFF);
             g_device->SetRenderState(D3DRS_STENCILPASS, D3DSTENCILOP_ZERO);
-            g_device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad,
-                                      sizeof(FlatVertex));
+            if (round)
+                // Every value the count left (the base already replaced
+                // the game's own marks).
+                g_device->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_ALWAYS);
+            draw_full(quad);
             if (began)
                 g_device->EndScene();
             state->Apply();
@@ -4476,7 +4983,13 @@ namespace trlvr
             UINT texture_size = 0;
             IDirect3DTexture9* texture = nullptr;
         };
-        PouchMesh g_pouch_mesh[3];
+        PouchMesh g_pouch_mesh[4];  // grenade, medipack, flare, base plate
+        IDirect3DVertexBuffer9* g_plate_vb = nullptr;
+        IDirect3DIndexBuffer9* g_plate_ib = nullptr;
+        IDirect3DTexture9* g_plate_mask = nullptr;
+        IDirect3DTexture9* g_plate_glow = nullptr;
+        float g_plate_top[3][3]{};
+        bool g_plate_top_valid = false;
         IDirect3DSurface9* g_pouch_depth = nullptr;
         UINT g_pouch_depth_w = 0, g_pouch_depth_h = 0;
 
@@ -4495,6 +5008,26 @@ namespace trlvr
                     mesh.texture->Release();
                     mesh.texture = nullptr;
                 }
+            if (g_plate_vb)
+            {
+                g_plate_vb->Release();
+                g_plate_vb = nullptr;
+            }
+            if (g_plate_ib)
+            {
+                g_plate_ib->Release();
+                g_plate_ib = nullptr;
+            }
+            if (g_plate_mask)
+            {
+                g_plate_mask->Release();
+                g_plate_mask = nullptr;
+            }
+            if (g_plate_glow)
+            {
+                g_plate_glow->Release();
+                g_plate_glow = nullptr;
+            }
             if (g_pouch_depth)
             {
                 g_pouch_depth->Release();
@@ -4509,9 +5042,9 @@ namespace trlvr
             if (!mesh.tried)
             {
                 mesh.tried = true;
-                static const wchar_t* const kNames[3] = {
+                static const wchar_t* const kNames[4] = {
                     L"grenade.travrmesh", L"medipack.travrmesh",
-                    L"flare.travrmesh" };
+                    L"flare.travrmesh", L"round_table_base.travrmesh" };
                 wchar_t path[MAX_PATH];
                 swprintf(path, MAX_PATH, L"%ls\\trlvr_models\\%ls", exe_dir(),
                          kNames[item]);
@@ -4590,6 +5123,177 @@ namespace trlvr
                 }
                 mesh.texture->GenerateMipSubLevels();
             }
+            return true;
+        }
+
+        // One model at centre (head frame, game units); axes[k] is the head
+        // vector of the model's k axis (X right, Y down, Z forward, unit
+        // length). Both eyes, depth tested against itself only.
+        IDirect3DTexture9* base_plate_mask()
+        {
+            if (g_plate_mask || !g_device)
+                return g_plate_mask;
+            const UINT n = 256;
+            if (FAILED(g_device->CreateTexture(n, n, 1, 0, D3DFMT_A8R8G8B8,
+                    D3DPOOL_MANAGED, &g_plate_mask, nullptr)) ||
+                !g_plate_mask)
+            {
+                g_plate_mask = nullptr;
+                log("diorama: could not make the base plate's hole mask");
+                return nullptr;
+            }
+            D3DLOCKED_RECT locked{};
+            if (SUCCEEDED(g_plate_mask->LockRect(0, &locked, nullptr, 0)))
+            {
+                for (UINT row = 0; row < n; ++row)
+                {
+                    DWORD* line = reinterpret_cast<DWORD*>(
+                        static_cast<unsigned char*>(locked.pBits) +
+                        size_t(row) * locked.Pitch);
+                    for (UINT col = 0; col < n; ++col)
+                    {
+                        const float u = (col + 0.5f) / n - 0.5f;
+                        const float v = (row + 0.5f) / n - 0.5f;
+                        line[col] = sqrtf(u * u + v * v) < 0.25f
+                            ? 0x00FFFFFFu : 0xFFFFFFFFu;
+                    }
+                }
+                g_plate_mask->UnlockRect(0);
+            }
+            return g_plate_mask;
+        }
+
+        IDirect3DTexture9* base_plate_glow_mask()
+        {
+            if (g_plate_glow || !g_device)
+                return g_plate_glow;
+            const UINT n = 256;
+            if (FAILED(g_device->CreateTexture(n, n, 1, 0, D3DFMT_A8R8G8B8,
+                    D3DPOOL_MANAGED, &g_plate_glow, nullptr)) ||
+                !g_plate_glow)
+            {
+                g_plate_glow = nullptr;
+                return nullptr;
+            }
+            D3DLOCKED_RECT locked{};
+            if (SUCCEEDED(g_plate_glow->LockRect(0, &locked, nullptr, 0)))
+            {
+                for (UINT row = 0; row < n; ++row)
+                {
+                    DWORD* line = reinterpret_cast<DWORD*>(
+                        static_cast<unsigned char*>(locked.pBits) +
+                        size_t(row) * locked.Pitch);
+                    for (UINT col = 0; col < n; ++col)
+                    {
+                        // Disc radii from the tray's centre.
+                        const float x = ((col + 0.5f) / n - 0.5f) * 4.0f;
+                        const float y = ((row + 0.5f) / n - 0.5f) * 4.0f;
+                        const float r = sqrtf(x * x + y * y);
+                        const bool in = r > 1.25f && r < 1.65f &&
+                            fabsf(atan2f(y, x)) < 0.61f;
+                        line[col] = in ? 0xFFFFFFFFu : 0x00FFFFFFu;
+                    }
+                }
+                g_plate_glow->UnlockRect(0);
+            }
+            return g_plate_glow;
+        }
+
+        const float (*base_plate_top())[3]
+        {
+            return g_plate_top_valid ? g_plate_top : nullptr;
+        }
+
+        void base_plate_bind()
+        {
+            g_device->SetStreamSource(0, g_plate_vb, 0, sizeof(PlateVertex));
+            g_device->SetIndices(g_plate_ib);
+        }
+
+        bool base_plate_ready(unsigned* vertex_count, unsigned* triangles)
+        {
+            if (!pouch_mesh_ready(3) || !vertex_count || !triangles)
+                return false;
+            PouchMesh& mesh = g_pouch_mesh[3];
+            if (!g_plate_vb || !g_plate_ib)
+            {
+                const UINT vbytes = mesh.vertex_count * sizeof(PlateVertex);
+                const UINT ibytes = (UINT)mesh.indices.size() * sizeof(WORD);
+                void* data = nullptr;
+                if (FAILED(g_device->CreateVertexBuffer(vbytes,
+                        D3DUSAGE_WRITEONLY, 0, D3DPOOL_MANAGED, &g_plate_vb,
+                        nullptr)) || !g_plate_vb ||
+                    FAILED(g_device->CreateIndexBuffer(ibytes,
+                        D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED,
+                        &g_plate_ib, nullptr)) || !g_plate_ib)
+                {
+                    pouch_meshes_release();
+                    mesh.ok = false;
+                    log("diorama: could not make the base plate's buffers");
+                    return false;
+                }
+                // Lit once: a soft light from above and a little to one
+                // side, over a fair ambient (the texture has its own shade).
+                const float lx = 0.35f, ly = -0.45f, lz = 0.82f;
+                if (SUCCEEDED(g_plate_vb->Lock(0, 0, &data, 0)) && data)
+                {
+                    PlateVertex* out = static_cast<PlateVertex*>(data);
+                    for (unsigned i = 0; i < mesh.vertex_count; ++i)
+                    {
+                        const float* v = &mesh.vertices[size_t(i) * 8];
+                        const float lit = 0.45f + 0.55f *
+                            fmaxf(0.0f, v[3] * lx + v[4] * ly + v[5] * lz);
+                        const DWORD g = (DWORD)(fminf(1.0f, lit) * 255.0f);
+                        out[i] = { v[0], v[1], v[2],
+                                   0xFF000000u | (g << 16) | (g << 8) | g,
+                                   v[6], v[7] };
+                    }
+                    g_plate_vb->Unlock();
+                }
+                // The largest top-facing triangle near the middle.
+                {
+                    float best = 0.0f;
+                    g_plate_top_valid = false;
+                    for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3)
+                    {
+                        const float* a = &mesh.vertices[size_t(mesh.indices[t]) * 8];
+                        const float* b = &mesh.vertices[size_t(mesh.indices[t + 1]) * 8];
+                        const float* c = &mesh.vertices[size_t(mesh.indices[t + 2]) * 8];
+                        if (a[5] < 0.95f || b[5] < 0.95f || c[5] < 0.95f)
+                            continue;
+                        const float mx = (a[0] + b[0] + c[0]) / 3.0f;
+                        const float my = (a[1] + b[1] + c[1]) / 3.0f;
+                        if (mx * mx + my * my > 0.8f * 0.8f)
+                            continue;
+                        const float ux = b[0] - a[0], uy = b[1] - a[1];
+                        const float vx = c[0] - a[0], vy = c[1] - a[1];
+                        const float area = fabsf(ux * vy - uy * vx);
+                        if (area > best)
+                        {
+                            best = area;
+                            for (int k = 0; k < 3; ++k)
+                            {
+                                g_plate_top[0][k] = a[k];
+                                g_plate_top[1][k] = b[k];
+                                g_plate_top[2][k] = c[k];
+                            }
+                            g_plate_top_valid = true;
+                        }
+                    }
+                    log("diorama: base plate %s a top face to tell its "
+                        "winding", g_plate_top_valid ? "found" : "has no");
+                }
+                data = nullptr;
+                if (SUCCEEDED(g_plate_ib->Lock(0, 0, &data, 0)) && data)
+                {
+                    memcpy(data, mesh.indices.data(), ibytes);
+                    g_plate_ib->Unlock();
+                }
+            }
+            base_plate_bind();
+            g_device->SetTexture(0, mesh.texture);
+            *vertex_count = mesh.vertex_count;
+            *triangles = (unsigned)mesh.indices.size() / 3;
             return true;
         }
 
@@ -6015,6 +6719,25 @@ namespace trlvr
 
             IDirect3DSurface9* submitted = resolved_back_buffer(back_buffer);
             // Sharpening (CAS) on the finished image, each eye in its half.
+            // Colour grade first (Anniversary's full grade; nothing at the
+            // defaults), then sharpening on the graded image.
+            if (submitted)
+            {
+                const Config& c = config();
+                GradeSettings grade;
+                grade.fake_hdr = c.picture_fake_hdr;
+                grade.temperature = c.picture_temperature;
+                grade.tint = c.picture_tint;
+                grade.lift = c.picture_lift;
+                grade.gamma = c.picture_gamma;
+                grade.gain = c.picture_gain;
+                grade.lut = c.picture_lut;
+                grade.lut_strength = c.picture_lut_strength;
+                grade.saturation = c.picture_saturation;
+                grade.vibrance = c.picture_vibrance;
+                grade.posterize = c.picture_posterize;
+                grade_apply(g_device, submitted, 2, grade);
+            }
             if (submitted && config().sharpening > 0.0f)
                 sharpen_apply(g_device, submitted, 2, config().sharpening);
             if (!submitted || !submit_side_by_side(submitted))
@@ -6108,6 +6831,12 @@ namespace trlvr
         stereo.Viewport[0] = viewport[0];
         stereo.Viewport[1] = viewport[1];
         memcpy(stereo.VsC0, c0, sizeof(stereo.VsC0));
+        // The round table's cut planes, each eye's own (stereo_fill_eyes).
+        stereo.ClipPlaneFirst = 0;
+        stereo.ClipPlaneCount = 0;
+        unsigned cut = 0;
+        if (stereo_take_cut(&cut, stereo.ClipPlanes))
+            stereo.ClipPlaneCount = cut;
         return indexed
             ? g_vr_stereo->DrawIndexedPrimitiveStereo(type, base_vertex,
                 min_vertex, num_vertices, start, primitives, &stereo)

@@ -3222,6 +3222,16 @@ namespace dxvk {
       }
     };
 
+    // Per-eye clip planes (D3D9_VR_STEREO_DRAW), the game's values kept.
+    const UINT clipFirst = std::min<UINT>(pStereo->ClipPlaneFirst, caps::MaxClipPlanes);
+    const UINT clipCount = std::min<UINT>(std::min<UINT>(pStereo->ClipPlaneCount, 6u),
+                                          caps::MaxClipPlanes - clipFirst);
+    D3D9ClipPlane gameClip[caps::MaxClipPlanes];
+    for (UINT i = 0; i < clipCount; i++) {
+      gameClip[i] = m_state.clipPlanes[clipFirst + i];
+      SetClipPlane(clipFirst + i, pStereo->ClipPlanes[0][i]);
+    }
+
     // First eye: the whole draw path, as DrawPrimitive / DrawIndexedPrimitive.
     SetViewport(&pStereo->Viewport[0]);
     SetVertexShaderConstantF(0, pStereo->VsC0[0], 4);
@@ -3238,20 +3248,29 @@ namespace dxvk {
 
     emitDraw();
 
-    // Second eye: only the viewport and the vertex constants differ.
+    // Second eye: only the viewport, the vertex constants and the per-eye
+    // clip planes differ.
     SetViewport(&pStereo->Viewport[1]);
     SetVertexShaderConstantF(0, pStereo->VsC0[1], 4);
+    for (UINT i = 0; i < clipCount; i++)
+      SetClipPlane(clipFirst + i, pStereo->ClipPlanes[1][i]);
 
     if (m_dirty.test(D3D9DeviceDirtyFlag::ViewportScissor))
       BindViewportAndScissor();
+
+    if (m_dirty.test(D3D9DeviceDirtyFlag::ClipPlanes))
+      UpdateClipPlanes();
 
     UpdateShaderConstants<D3D9ShaderType::VertexShader>();
 
     emitDraw();
 
-    // The game's viewport and c0..c3 again; bound by its next draw.
+    // The game's viewport, c0..c3 and clip planes again; bound by its next
+    // draw.
     SetViewport(&gameViewport);
     SetVertexShaderConstantF(0, gameC0[0].data, 4);
+    for (UINT i = 0; i < clipCount; i++)
+      SetClipPlane(clipFirst + i, gameClip[i].coeff);
     return D3D_OK;
   }
 

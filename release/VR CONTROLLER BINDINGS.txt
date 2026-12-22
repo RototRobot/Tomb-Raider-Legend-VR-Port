@@ -144,7 +144,8 @@ The grips become your hands; changes from the tables above:
   * Excalibur: swing it to attack.
   * X, Y long press and right stick long press are not used (the gestures
     above replace them). The right stick turns smoothly or in snaps
-    (turn_mode). left_handed = 1 swaps the triggers' roles.
+    (turn_mode). left_handed = 1 swaps the triggers' roles; mirror_controls
+    = 1 also swaps the sticks, face buttons and trackpads between hands.
 
 THIRD PERSON
 The full button layout above still works. In addition a floating gear cross
@@ -153,11 +154,11 @@ grip its centre handle to move the cross. The left grip at the left chest
 toggles the light. With [controls] gear_menu = radial the cross is replaced
 by the hold-and-push gear menu of the classic layout.
 
-In first person, pause menu > VR Settings > VR Holster Setup places the
+In first person, the settings panel's Holster setup button places the
 holsters, belt gear and pouches for your body: hold each item where you want
 it and pull the trigger.
 
-Pause menu > VR Settings > Hand Calibration lines Lara's hands up with your
+The settings panel's Hand calibration button lines Lara's hands up with your
 controllers: move each controller into the held-out hand and squeeze its
 grip (locking both saves). Then, in first person, aim your pistol at the
 target and pull the trigger to set your aim. A skips a step (keeping what

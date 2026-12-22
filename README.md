@@ -17,10 +17,10 @@ available.
 > about that.
 
 > [!NOTE]
-> **Version 1.2.3.** It is playable from start to finish in third person and
+> **Version 1.2.5.** It is playable from start to finish in third person and
 > most of the way in first person. Bug reports with logs are very welcome; see
 > [Troubleshooting](#troubleshooting). What changed is in
-> [`release/RELEASE_NOTES_1.2.3.md`](release/RELEASE_NOTES_1.2.3.md).
+> [`release/RELEASE_NOTES_1.2.5.md`](release/RELEASE_NOTES_1.2.5.md).
 
 > [!IMPORTANT]
 > **Windows may block this mod from running.**
@@ -183,9 +183,9 @@ place under both. The main menu shows the version and the runtime in use.
   carrying items and the grapple flick.
 - **Hardcore mode** (off by default): the view turns with Lara's body through
   flips, rolls and spins instead of staying level. Not for everyone.
-- **Holster setup in game**: Pause menu → *VR Settings* → *VR Holster Setup*
+- **Holster setup in game**: the settings panel's *Holster setup* button
   lets you place the holsters, belt items and pouches where they suit your body.
-- **Hand calibration in game**: Pause menu → *VR Settings* → *Hand Calibration*
+- **Hand calibration in game**: the settings panel's *Hand calibration* button
   holds Lara's hands out in front of you; move each controller into its hand
   and squeeze the grip to lock it. Then aim your pistol at a target and pull
   the trigger to set your aim. A skips a step. Fixes hands and aim that do not
@@ -209,24 +209,11 @@ place under both. The main menu shows the version and the runtime in use.
   in front of you; point at it with your main hand and pull the trigger, or use
   the sticks and A / B. Every change applies at once and is saved to
   `trlvr.ini`: cameras, picture, body physics, god mode, theatre, diorama and
-  controls.
-- **VR settings in the pause menu** (immersive controls, during a level):
-  *Display* becomes *VR Settings*, and its entries change VR options on the spot
-  and save them to `trlvr.ini`. Press an entry to step through its choices:
-
-  | Entry | Choices |
-  |---|---|
-  | VR Holster Setup | Place holsters, belt items and pouches |
-  | Hand Calibration | Line Lara's hands and aim up with your controllers |
-  | Theatre | Off · Cutscenes · Always |
-  | Third Person | Classic · Shoulder · Board · All |
-  | Hand Collision | Off · On · On + Body |
-  | Body | Hands · Full |
-  | Left Handed | Off · On |
-  | Hardcore Mode | Off · On |
-
-  The On/Off column on the right still shows the game's own setting; the label
-  is what counts.
+  controls. Its *Holster setup* and *Hand calibration* buttons start those
+  in game.
+- **The game's own menus are left as they are.** During a level the pause
+  menu's *Display* entries do nothing, because rebuilding the display there
+  is something VR does not survive; change them in the Setup dialog.
 - **Five languages**: the mod's own text follows the game's language (English,
   French, German, Italian, Spanish).
 - **TR7-Menu-Hook built in**: with TR7-Menu-Hook installed (the loader the Lara
@@ -422,7 +409,9 @@ first_person = 1
 first_person_tracked_hands = 1
 ```
 
-`first_person` only sets the view you start in. **Hold the right stick** (or press `\` on the keyboard) to switch between
+`first_person` only sets the view you start in (the settings panel's
+**View > Start in**, `start_view = first | classic | shoulder | board`, does
+the same for all four views). **Hold the right stick** (or press `\` on the keyboard) to switch between
 first and third person at any time in gameplay.
 
 ### The settings most worth knowing
@@ -436,10 +425,13 @@ first and third person at any time in gameplay.
 | `first_person_body` | `full` | `full` draws Lara's whole body below the view; `hands` only her hands |
 | `third_person_mode` | `all` | `classic`, `shoulder` or `board`; `all` makes the right-stick long press cycle classic → shoulder → board → first person |
 | `left_handed` | `0` | Main hand on the left; swaps the triggers' roles |
+| `mirror_controls` | `0` | Swaps the thumbsticks (and their clicks), face buttons and trackpads between the controllers; with `left_handed`, fully mirrored controls |
+| `start_view` | (from `first_person`) | The view you start in: `first`, `classic`, `shoulder` or `board` |
 | `cutscene_mode` | `normal` | `theatre` shows cutscenes through a window fixed in the room; `normal` plays them in the world |
 | `gameplay_theatre` | `0` | Third-person play through the same window (`board` excluded) |
 | `theatre_backdrop` | `000000` | Colour of the room round the window (a chroma-key colour suits passthrough) |
 | `board_diorama` | `0` | `board` camera: the world in an open box you can grab and move |
+| `board_diorama_round` / `board_round_base` | `0` / `1` | The diorama as a round table on a carved tray: grab a tray handle with one hand to turn the world, two to move it; the right stick zooms |
 | `hand_collision` | `0` | First-person hands stop at walls and floors |
 | `hand_body_collision` | `1` | Hands stop at Lara's body (full body) |
 | `body_spring` / `body_soft` | `1` / `1` | Torso and soft-body movement in full body; soft body also in third person (immersive controls) |
@@ -478,6 +470,8 @@ first and third person at any time in gameplay.
 | `msaa` | `4` | Anti-aliasing strength while FSAA is on: `0` (off), `2`, `4` or `8` |
 | `anisotropic_filtering` | `16` | Texture filtering forced on every texture: floors and walls at an angle stay sharp further away. `0` = the game's own, or `2`, `4`, `8` |
 | `sharpening` | `0` | CAS sharpening of the headset image, `0` (off) to `1`; live in the settings panel (System > Picture) |
+| `picture_saturation`, `picture_vibrance`, `picture_temperature`, `picture_tint`, `picture_fake_hdr` | neutral | Colour of the headset image (System > Picture) |
+| `picture_lift` / `picture_gamma` / `picture_gain`, `picture_lut` / `picture_lut_strength`, `picture_posterize` | neutral | Colour grading, including LUT files from the `trlvr_luts` folder (advanced settings) |
 | `fullscreen_effects` | `off` | The game's glow/bloom: `on`, `off` or `game` |
 | `first_person_object_culling` | `frustum` | `open` draws every object in a visible room, at a large CPU cost |
 | `terrain_culling` | `frustum` | `open` draws every terrain strip of a visible room |
@@ -575,8 +569,7 @@ build; report problems with it here, not upstream.
   scene. Keep it off.
 - **Graphics options can only be changed in the Setup dialog.** Changing them
   in game rebuilds the display, which VR does not survive, so during a level
-  those entries are VR settings instead (see
-  [Interface and comfort](#interface-and-comfort)).
+  the pause menu's Display entries do nothing.
 - **Cinematics play in third person.** Theatre mode (`cutscene_mode =
   theatre`) shows them on a screen in the room instead.
 - **Some wet-rock decals flicker by view angle.** The flat game does the same.

@@ -152,12 +152,28 @@ namespace trlvr
     { VR_FORWARD(frame_end(left, right), false) }
 
     bool xr_input_active() { VR_FORWARD(input_active(), false) }
+    // mirror_controls (French tester 2026-12-22): the sticks, their clicks,
+    // the face buttons and the trackpads read from the other hand, so all
+    // the mod's controls mirror. The menu button (left Touch only), the
+    // capacitive sensors, triggers and grips keep their hand.
+    static int mirrored_hand(int hand)
+    {
+        return config().mirror_controls && (hand == 0 || hand == 1)
+            ? 1 - hand : hand;
+    }
+
     bool xr_input_button(int hand, XrButton button)
-    { VR_FORWARD(input_button(hand, button), false) }
+    {
+        if (button == XrButtonStick || button == XrButtonPrimary ||
+            button == XrButtonSecondary || button == XrButtonTrackpad)
+            hand = mirrored_hand(hand);
+        VR_FORWARD(input_button(hand, button), false)
+    }
     float xr_input_trigger(int hand) { VR_FORWARD(input_trigger(hand), 0.0f) }
     float xr_input_squeeze(int hand) { VR_FORWARD(input_squeeze(hand), 0.0f) }
     void xr_input_stick(int hand, float* x, float* y)
     {
+        hand = mirrored_hand(hand);
         if (g_backend == VrBackendOpenXr)
             oxr_input_stick(hand, x, y);
         else if (g_backend == VrBackendOpenVr)

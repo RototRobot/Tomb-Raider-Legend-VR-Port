@@ -288,6 +288,20 @@ namespace trlvr
                     restore_clip_planes = SUCCEEDED(_device->SetRenderState(
                         D3DRS_CLIPPLANEENABLE, 0));
             }
+            else if (vr_diorama_active() && ui_drawing_interface() &&
+                     !ui_drawing_world_marker())
+            {
+                // Diorama / round table (from Anniversary): the dark round
+                // the box or table is sealed at depth 0 (vr_submit
+                // draw_diorama), so the gameplay HUD's depth test failed
+                // wherever it lay over the dark. It is drawn over
+                // everything instead, in its own order.
+                if (SUCCEEDED(_device->GetRenderState(D3DRS_ZENABLE,
+                                                      &saved_z_enable)) &&
+                    saved_z_enable != D3DZB_FALSE)
+                    restore_z_enable = SUCCEEDED(_device->SetRenderState(
+                        D3DRS_ZENABLE, D3DZB_FALSE));
+            }
 
             // Theatre (user 2026-10-10): the third-person controller hands
             // mark their pixels in stencil bit kTheatreHandStencil, and the
@@ -310,7 +324,9 @@ namespace trlvr
                 const int gpu_hand = camera_first_person_current_gpu_hand();
                 IDirect3DSurface9* depth = nullptr;
                 D3DSURFACE_DESC depth_desc{};
-                const bool stencil = (gpu_hand == 2 || gpu_hand == 3) &&
+                // 4: Lara carried in the diorama (camera_head).
+                const bool stencil = (gpu_hand == 2 || gpu_hand == 3 ||
+                                      gpu_hand == 4) &&
                     SUCCEEDED(_device->GetDepthStencilSurface(&depth)) &&
                     depth && SUCCEEDED(depth->GetDesc(&depth_desc)) &&
                     (depth_desc.Format == D3DFMT_D24S8 ||
@@ -354,6 +370,7 @@ namespace trlvr
 
             const auto restore_scoped_state = [&]()
             {
+                stereo_cut_end(_device);
                 if (restore_stencil)
                     for (int s = 0; s < 8; ++s)
                         _device->SetRenderState(kStencilStates[s],

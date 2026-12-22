@@ -300,6 +300,33 @@ namespace trlvr
     // world shows only through the facing openings, from inside everywhere
     // but the openings.
     bool vr_diorama_active();
+    // Round-table diorama: on, and its closed cylinder (one winding all
+    // round). Game-world triangles (z up) on the board's centre; 576
+    // vertices.
+    bool vr_diorama_round();
+    unsigned vr_diorama_cylinder(float (*out)[3], unsigned max);
+    // Game world -> this eye's clip space, as this frame's world draws.
+    bool vr_world_clip_matrix(Eye eye, float out[4][4]);
+    // Round table: the clip planes (clip space, kept where >= 0) of the
+    // world draw just substituted for this eye, so geometry outside the
+    // table on the head's side is not drawn. False: none for this draw.
+    bool vr_draw_cut_planes(Eye eye, float out[6][4], unsigned* count);
+    // A hand is at (or holding) one of the tray's handles.
+    bool vr_round_tray_hover();
+    // Which tray handle to light (0 +x, 1 -x, 2 +y, 3 -y), or -1.
+    int vr_round_tray_glow();
+    // Where the round table stands this frame: its centre at Lara's floor
+    // (game world, z up), its radius and the game units per table metre.
+    bool vr_round_table_place(float centre[3], float* radius, float* units);
+    // The viewport depth range of the draw just substituted (stereo), kept
+    // with this frame's world-draw depth set-ups; the most used one's
+    // range; and a new frame's count.
+    void vr_note_draw_viewport_depth(float min_z, float max_z);
+    bool vr_world_viewport_depth(float* min_z, float* max_z);
+    void vr_world_depth_kinds_reset();
+    // The round table's rim: a flat band at its edge (game world), 576
+    // vertices, from the last vr_diorama_cylinder.
+    unsigned vr_diorama_rim(float (*out)[3], unsigned max);
     // Where the diorama's handle has moved the board: metres (right, up,
     // forward) in the recentred frame. camera_head places the board seat
     // by it, so the world moves with the box.

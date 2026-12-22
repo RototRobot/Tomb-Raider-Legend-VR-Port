@@ -22,9 +22,13 @@
 // (USER32 gives it only cursor functions, no GetAsyncKeyState) and its mouse
 // through GetCursorPos with a recentre, and synthesised input reaches both.
 //
-// Keys are sent as scan codes, looked up from the virtual key on the current
-// layout, so they round-trip to the same key the game expects on AZERTY as on
-// QWERTY -- and anything that reads scan codes sees real ones.
+// Keys are sent as scan codes. The game binds physical keys (DirectInput
+// scan codes, its Input slots), so the mod's internal names (W A S D, E, Q
+// ...) only say which of the game's actions is meant: each is sent as the key
+// the game has bound to that action right now (game_binding_scan), whatever
+// the keyboard layout or the player's own bindings (French tester
+// 2026-12-22: on AZERTY, A went out as the grapple key; the French game also
+// moves with the arrows).
 //
 // One action set stays active everywhere. In menus, the same physical inputs
 // are translated to arrows, Enter and Escape. This avoids depending on a
@@ -213,6 +217,7 @@ namespace trlvr
         bool g_vine_pull_up = false;
         bool g_vine_pull_down = false;
         DWORD g_ledge_hand_keys_at = 0;   // ledge shimmy keys from the hands
+        DWORD g_menu_back_until = 0;      // Escape pulse in the menus
         bool g_vine_pull_left = false;
         bool g_vine_pull_right = false;
         int g_last_vine_pull_dir = 0;
@@ -1716,13 +1721,186 @@ namespace trlvr
             }
         }
 
+        // The game's Input slot for each key the mod uses for an action
+        // (retail defaults, SetDefaultMapping 0x004E2440: 0 E Action,
+        // 1 Q Grapple (8 is Q too), 2 F, 3 Space Jump, 4 G, 5 H + mouse 1
+        // Fire, 6 J, 7 K, 9 Z, 11 Tab, 12-15 Home End Delete Page Down,
+        // 16-19 D A S W (arrows as second keys), 20 Left Shift, 21 Left
+        // Ctrl). -1: not one of the game's actions (menus, F keys), sent
+        // as that key on the current layout.
+        int game_slot_for_vk(WORD vk)
+        {
+            switch (vk)
+            {
+            case 'E': return 0;
+            case 'Q': return 1;
+            case 'F': return 2;
+            case VK_SPACE: return 3;
+            case 'G': return 4;
+            case 'H': return 5;
+            case 'J': return 6;
+            case 'K': return 7;
+            case 'Z': return 9;
+            case VK_TAB: return 11;
+            case VK_HOME: return 12;
+            case VK_END: return 13;
+            case VK_DELETE: return 14;
+            case VK_NEXT: return 15;
+            case 'D': return 16;
+            case 'A': return 17;
+            case 'S': return 18;
+            case 'W': return 19;
+            case VK_LSHIFT: return 20;
+            case VK_LCONTROL: return 21;
+            default: return -1;
+            }
+        }
+
+        const unsigned short kRetailSlotCode[22] = {
+            0x92, 0x90, 0xA1, 0xB9, 0xA2, 0xA3, 0xA4, 0xA5, 0x90, 0xAC,
+            0x81, 0x8F, 0x147, 0x14F, 0x153, 0x151, 0xA0, 0x9E, 0x9F, 0x91,
+            0xAA, 0x9D };
+
+        bool keyboard_code(unsigned code)
+        {
+            return code >= 0x81 && code <= 0x17F;
+        }
+
+        // The slot's first keyboard key from the game's live table:
+        // InputRemapDevice [[0x01101680]+8], its entries at [+0x94] +
+        // slot*16, the first word the main binding (as GetButtonName reads
+        // it; 0x80 + the DirectInput scan code, 0x60/0x61 the mouse).
+        unsigned live_slot_code(int slot)
+        {
+            __try
+            {
+                const unsigned char* holder =
+                    *reinterpret_cast<unsigned char* const*>(0x01101680);
+                if (!holder)
+                    return 0;
+                const unsigned char* device =
+                    *reinterpret_cast<unsigned char* const*>(holder + 8);
+                if (!device)
+                    return 0;
+                const unsigned char* table =
+                    *reinterpret_cast<unsigned char* const*>(device + 0x94);
+                if (!table)
+                    return 0;
+                return *reinterpret_cast<const unsigned short*>(
+                    table + slot * 16);
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER)
+            {
+                return 0;
+            }
+        }
+
+        // The slot's keyboard key from the saved bindings (HKCU ...\Tomb
+        // Raider: Legend\Input\<slot>, "code[,code]"), for when the live
+        // main binding is a mouse button. Read once.
+        unsigned saved_slot_code(int slot)
+        {
+            static unsigned codes[22]{};
+            static bool read = false;
+            if (!read)
+            {
+                read = true;
+                HKEY key = nullptr;
+                if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                        L"Software\\Crystal Dynamics\\Tomb Raider: Legend\\Input",
+                        0, KEY_READ, &key) == ERROR_SUCCESS)
+                {
+                    for (int i = 0; i < 22; ++i)
+                    {
+                        wchar_t name[8]{}, text[64]{};
+                        swprintf_s(name, L"%d", i);
+                        DWORD type = 0, bytes = sizeof(text) - sizeof(wchar_t);
+                        if (RegQueryValueExW(key, name, nullptr, &type,
+                                reinterpret_cast<BYTE*>(text), &bytes) !=
+                                ERROR_SUCCESS || type != REG_SZ)
+                            continue;
+                        for (const wchar_t* p = text; *p;)
+                        {
+                            const unsigned c = (unsigned)wcstoul(p, nullptr, 10);
+                            if (keyboard_code(c))
+                            {
+                                codes[i] = c;
+                                break;
+                            }
+                            p = wcschr(p, L',');
+                            if (!p)
+                                break;
+                            ++p;
+                        }
+                    }
+                    RegCloseKey(key);
+                }
+            }
+            return slot >= 0 && slot < 22 ? codes[slot] : 0;
+        }
+
+        // The scan code (and extended flag) the game has bound to the
+        // action this key stands for. False: not an action key.
+        bool game_binding_scan(WORD vk, WORD* scan, bool* ext)
+        {
+            const int slot = game_slot_for_vk(vk);
+            if (slot < 0)
+                return false;
+            unsigned code = live_slot_code(slot);
+            const char* from = "the game";
+            if (!keyboard_code(code))
+            {
+                code = saved_slot_code(slot);
+                from = "the saved bindings";
+            }
+            if (!keyboard_code(code))
+            {
+                code = kRetailSlotCode[slot];
+                from = "the retail defaults";
+            }
+            const unsigned dik = code - 0x80;
+            *scan = (WORD)(dik & 0x7F);
+            *ext = (dik & 0x80) != 0;
+            // Each slot's key logged when first used or changed.
+            static unsigned logged[22]{};
+            if (logged[slot] != code)
+            {
+                logged[slot] = code;
+                log("controls: game action %d is key 0x%02X%s (from %s)",
+                    slot, *scan, *ext ? " extended" : "", from);
+            }
+            return true;
+        }
+
+        // The scan code each held key went down with, so it comes up with
+        // the same one even if the binding changed meanwhile.
+        WORD g_sent_scan[256]{};
+        bool g_sent_ext[256]{};
+
         void send_key(WORD vk, bool down)
         {
+            WORD scan = 0;
+            bool ext = false;
+            if (!down && vk < 256 && g_sent_scan[vk])
+            {
+                scan = g_sent_scan[vk];
+                ext = g_sent_ext[vk];
+            }
+            else if (!game_binding_scan(vk, &scan, &ext))
+            {
+                scan = (WORD)MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+                ext = extended(vk);
+            }
+            if (vk < 256)
+            {
+                g_sent_scan[vk] = down ? scan : 0;
+                g_sent_ext[vk] = down && ext;
+            }
             INPUT in{};
             in.type = INPUT_KEYBOARD;
-            in.ki.wScan = (WORD)MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+            in.ki.wScan = scan;
             in.ki.dwFlags = KEYEVENTF_SCANCODE
-                          | (extended(vk) ? KEYEVENTF_EXTENDEDKEY : 0)
+                          | (ext ? KEYEVENTF_EXTENDEDKEY : 0)
                           | (down ? 0 : KEYEVENTF_KEYUP);
             SendInput(1, &in, sizeof(in));
         }
@@ -3388,6 +3566,16 @@ namespace trlvr
         return g_ready && g_trigger_held[left ? 0 : 1];
     }
 
+    bool vr_input_gamepad_last_used()
+    {
+        return g_pad_have && g_pad_used_at && g_pad_used_at >= g_vr_used_at;
+    }
+
+    void vr_input_menu_back_pulse()
+    {
+        g_menu_back_until = GetTickCount() + 100;
+    }
+
     bool vr_input_ledge_hand_keys()
     {
         return g_ledge_hand_keys_at &&
@@ -4751,6 +4939,9 @@ namespace trlvr
             if (digital(g_game[GameDive].handle) ||
                 digital(g_game[GamePause].handle))
                 want[VK_ESCAPE] = true;
+            if (g_menu_back_until &&
+                (int)(g_menu_back_until - GetTickCount()) > 0)
+                want[VK_ESCAPE] = true;
             // Holster setup chosen in the pause menu: back out of it (Esc
             // held 100 ms every 450 ms) so placement starts in gameplay.
             // Hand calibration backs out the same way.
@@ -5380,6 +5571,16 @@ namespace trlvr
                 }
                 else if (seat_stick && view != 0)
                     y = 0.0f;
+                // Round table, any scheme (user 2026-12-22: wanted the
+                // right stick to zoom there, as in Anniversary): up/down
+                // zooms, which on the fixed table scales the world.
+                if (!seat_stick && tp_gameplay && view == 2 &&
+                    !camera_view_first_person() &&
+                    camera_round_table_active())
+                {
+                    zoom_in = board_stick_axis(y, 0.2f);
+                    y = 0.0f;
+                }
                 camera_view_stick(height_in, zoom_in, scale_in, dt);
             }
             if ((camera_first_person_active() ||

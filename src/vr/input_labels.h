@@ -5,6 +5,6 @@
 namespace trlvr
 {
     void input_labels_init();
-    // Each frame: pause-menu labels in a level, retail ones in the front end.
+    // Each frame: the Display-page settings snapshot (level guard).
     void input_labels_update();
 }

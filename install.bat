@@ -62,6 +62,9 @@ for %%F in ("!ROOT!input\bindings_*.json") do copy /y "%%~F" "!GAME!\%%~nxF" >nu
 rem Pouch item models (grenade, medipack, flare) drawn in first person.
 if not exist "!GAME!\trlvr_models" mkdir "!GAME!\trlvr_models"
 for %%F in ("!ROOT!extras\models\*.travrmesh") do copy /y "%%~F" "!GAME!\trlvr_models\%%~nxF" >nul
+rem Colour-grading LUTs (System > Picture > Colour grading).
+if not exist "!GAME!\trlvr_luts" mkdir "!GAME!\trlvr_luts"
+for %%F in ("!ROOT!extras\luts\*.*") do copy /y "%%~F" "!GAME!\trlvr_luts\%%~nxF" >nul
 
 rem The XInput proxy stopped shipping when the controllers moved to keyboard
 rem and mouse. Earlier installs left one here -- remove it, but only if it is

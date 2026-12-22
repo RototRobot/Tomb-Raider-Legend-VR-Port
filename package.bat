@@ -53,6 +53,9 @@ for %%F in ("!ROOT!input\bindings_*.json") do copy /y "%%~F" "!MAIN!\%%~nxF" >nu
 rem Pouch item models (grenade, medipack, flare) drawn in first person.
 if not exist "!MAIN!\trlvr_models" mkdir "!MAIN!\trlvr_models"
 for %%F in ("!ROOT!extras\models\*.travrmesh") do copy /y "%%~F" "!MAIN!\trlvr_models\%%~nxF" >nul
+rem Colour-grading LUTs (System > Picture > Colour grading).
+if not exist "!MAIN!\trlvr_luts" mkdir "!MAIN!\trlvr_luts"
+for %%F in ("!ROOT!extras\luts\*.*") do copy /y "%%~F" "!MAIN!\trlvr_luts\%%~nxF" >nul
 copy /y "!ROOT!release\READ ME FIRST.txt"               "!DEST!\READ ME FIRST.txt" >nul
 copy /y "!ROOT!release\VR CONTROLLER BINDINGS.txt"      "!DEST!\VR CONTROLLER BINDINGS.txt" >nul
 

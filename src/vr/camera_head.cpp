@@ -693,6 +693,24 @@ namespace trlvr
         unsigned g_hand_vb_allocation_reports = 0;
         int g_current_hand_cpu_draw = -1;
         int g_current_gpu_hand_draw = -1;
+        // Diorama (user 2026-12-15: Lara carried out of the box stopped
+        // rendering): her carried draws are tagged like the third-person
+        // hands (2/3), so the box's dark surround leaves her pixels and she
+        // is drawn in front of the hidden board world outside the box.
+        const int kCarriedLaraDraw = 4;
+        int carried_lara_draw_tag(bool carried)
+        {
+            if (!carried || !vr_diorama_active())
+                return g_current_hand_cpu_draw;
+            static bool reported = false;
+            if (!reported)
+            {
+                reported = true;
+                log("diorama: carried Lara drawn over the box's dark "
+                    "surround");
+            }
+            return kCarriedLaraDraw;
+        }
         unsigned g_hand_vb_report_frames = 0;
         unsigned g_hand_vb_last_report_mark = ~0u;
         // The retail CPU renderer writes 24-byte BONEVERTEX records. Capture
@@ -18074,7 +18092,10 @@ namespace trlvr
                     wet_moved = true;
                 }
             }
+            const int outer_cpu_draw = g_current_hand_cpu_draw;
+            g_current_hand_cpu_draw = carried_lara_draw_tag(carried);
             g_wet_layer(instance, a2, a3, flags);
+            g_current_hand_cpu_draw = outer_cpu_draw;
             if (wet_moved)
                 wet_rear_restore();
             push_restore(pushed);
@@ -20394,8 +20415,11 @@ namespace trlvr
                 // Her rear soft body, from her pose as drawn (after the
                 // carry, the push and the soft parts).
                 rear_soft_prepare(instance);
+                const int outer_cpu_draw = g_current_hand_cpu_draw;
+                g_current_hand_cpu_draw = carried_lara_draw_tag(carried);
                 g_draw_instance(instance, a2, a3, a4, a5, model, a7,
                                 colour, transform);
+                g_current_hand_cpu_draw = outer_cpu_draw;
                 lever_restore();
                 button_restore();
                 forklift_restore();
@@ -23186,14 +23210,19 @@ namespace trlvr
                 // right, up, forward): the seat moves the opposite way.
                 float moved[3];
                 vr_board_offset(moved);
-                const float back = config().board_distance * zoom + moved[2];
-                const float across = side_m * zoom - moved[0];
+                // Round table: the seat's distance and height ignore the
+                // zoom, so Lara's spot stays on the table in the room.
+                const float seat_zoom = camera_round_table_active()
+                    ? 1.0f : zoom;
+                const float back = config().board_distance * seat_zoom +
+                                   moved[2];
+                const float across = side_m * seat_zoom - moved[0];
                 target[0] = g_tp_camera.anchor[0] -
                     forward[0] * back * table + right[0] * across * table;
                 target[1] = g_tp_camera.anchor[1] -
                     forward[1] * back * table + right[1] * across * table;
                 target[2] = g_tp_camera.anchor[2] +
-                    (g_tp_height[2] * zoom - moved[1]) * table;
+                    (g_tp_height[2] * seat_zoom - moved[1]) * table;
                 // Collision (user, 2026-10-03): turning the view must not
                 // swing the board camera into rock. Probe from just above
                 // Lara to the seat; on a hit, sit 0.3 m (her scale) short
@@ -23293,7 +23322,8 @@ namespace trlvr
                     return true;
                 };
                 if (config().camera_collision &&
-                    (mode != 2 || config().board_camera_collision))
+                    (mode != 2 || (config().board_camera_collision &&
+                                   !camera_round_table_active())))
                 {
                     const float jx2 = want[0] - s_free[0];
                     const float jy2 = want[1] - s_free[1];
@@ -24435,6 +24465,9 @@ namespace trlvr
             float sign = 1.0f;          // Euler change per viewing-yaw change
         };
         BoardHeading g_board;
+        // The round table's tray turned by a hand (vr_session), Euler
+        // radians still to add to the board's heading.
+        float g_board_twist = 0.0f;
 
         // Third-person precision aim (camera mode 13) holds the view's
         // heading (ported from the Anniversary port, 2026-12-07). Retail's
@@ -24773,7 +24806,9 @@ namespace trlvr
                         g_board.valid = true;
                     }
                     g_board.heading = wrap_heading(g_board.heading +
-                        g_board.sign * (stick - g_board.stick));
+                        g_board.sign * (stick - g_board.stick) +
+                        g_board_twist);
+                    g_board_twist = 0.0f;
                     g_board.stick = stick;
                     rot[2] = g_board.heading;
                 }
@@ -24868,7 +24903,8 @@ namespace trlvr
             if (tp_override && drive && !flat_screen &&
                 config().camera_collision && !theatre &&
                 (camera_third_person_mode() != 2 ||
-                 config().board_camera_collision) &&
+                 (config().board_camera_collision &&
+                  !camera_round_table_active())) &&
                 !g_view_tween.active)
                 third_person_eye_collision(base_camera, tp_position);
 
@@ -25412,6 +25448,12 @@ namespace trlvr
         return g_accurate_aim_active;
     }
 
+    void camera_board_twist(float radians)
+    {
+        if (g_board.owned && std::isfinite(radians))
+            g_board_twist += radians;
+    }
+
     bool camera_board_owns_heading()
     {
         // Precision aim too: the right stick then feeds
@@ -25638,8 +25680,23 @@ namespace trlvr
                            float dt)
     {
         // Palm sliders only: the stick leaves scale and zoom alone.
+        // Round table: the table stays put, so the stick's zoom scales the
+        // world (how much of the level fits on it) instead of moving the
+        // seat -- also with the palm sliders, whose mode otherwise leaves
+        // the stick nothing (user 2026-12-22: the stick did nothing there).
+        bool table_zoom = false;
+        if (camera_round_table_active() && zoom_in != 0.0f)
+        {
+            scale_in = zoom_in;
+            zoom_in = 0.0f;
+            table_zoom = true;
+        }
         if (config().tp_scale_control == 2)
-            zoom_in = scale_in = 0.0f;
+        {
+            zoom_in = 0.0f;
+            if (!table_zoom)
+                scale_in = 0.0f;
+        }
         // Board: up/down zooms to Lara, the click-drag scales the world.
         // Shoulder: up/down zooms, the click-drag is the seat height.
         // Classic: the click-drag zooms. Live; saved once the stick is back
@@ -27877,6 +27934,76 @@ namespace trlvr
                g_torso.god.hand >= 0;
     }
 
+    int camera_board_carry_visibility_class(void* instance)
+    {
+        // Same states as carry_apply: her drawn pose is moved off her real
+        // position, which the game's object cull still tests against the
+        // headset view (user 2026-12-15: carried where the camera was not
+        // looking, she stopped rendering).
+        if (g_first_person_active || !instance ||
+            !(pluck_drawn(g_pluck.god) || g_pluck.god.hand >= 0 ||
+              torso_drawn(g_torso.god) || g_pluck.palm >= 0))
+            return 0;
+        __try
+        {
+            void* lara = *reinterpret_cast<void**>(kPlayerInstance);
+            if (!lara)
+                return 0;
+            if (instance == lara)
+                return 1;
+            return *reinterpret_cast<void**>(
+                static_cast<unsigned char*>(instance) + 0xB8) == lara ? 2 : 0;
+        }
+        __except(EXCEPTION_EXECUTE_HANDLER)
+        {
+            return 0;
+        }
+    }
+
+    // Round-table diorama (from Anniversary, 2026-12-22): the table is a
+    // fixed object in the room -- Lara's spot (the board anchor) sits
+    // board_distance ahead and board height below the recentred head
+    // whatever the zoom, the right stick scales the world instead of
+    // moving the seat, and the seat is never pulled in by collision (the
+    // table would move).
+    bool camera_round_table_active()
+    {
+        return config().board_diorama && config().board_diorama_round &&
+               vr_diorama_active();
+    }
+
+    bool camera_board_anchor(float out[3], float* table_units)
+    {
+        if (!out || !table_units || !g_tp_camera.anchor_valid ||
+            g_tp_camera.mode != 2 || camera_view_first_person())
+            return false;
+        for (int k = 0; k < 3; ++k)
+            out[k] = g_tp_camera.anchor[k];
+        *table_units = tune_world_scale() * tune_move_scale();
+        return std::isfinite(out[0]) && std::isfinite(out[1]) &&
+               std::isfinite(out[2]) && *table_units > 0.0f;
+    }
+
+    bool camera_lara_root(float out[3])
+    {
+        if (!out)
+            return false;
+        __try
+        {
+            const unsigned char* lara =
+                *reinterpret_cast<unsigned char* const*>(kPlayerInstance);
+            if (!lara)
+                return false;
+            memcpy(out, lara + 0x10, 3 * sizeof(float));
+        }
+        __except(EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+        return std::isfinite(out[0]) && std::isfinite(out[1]) &&
+               std::isfinite(out[2]);
+    }
+
     bool camera_board_pluck_carried()
     {
         return g_pluck.hand >= 0 || g_pluck.god.flying ||
@@ -28317,7 +28444,14 @@ namespace trlvr
     int camera_third_person_mode()
     {
         if (g_tp_mode < 0)
-            g_tp_mode = config().third_person_mode;
+        {
+            // start_view picks the first third-person preset when the
+            // switch cycles all four; a pair has only its own.
+            const Config& c = config();
+            g_tp_mode = c.view_cycle_all && c.start_view >= 1 &&
+                        c.start_view <= 3
+                ? c.start_view - 1 : c.third_person_mode;
+        }
         return g_tp_mode;
     }
 
@@ -29000,7 +29134,8 @@ namespace trlvr
                 return tag.hand;
             }
             // Third-person controller hands (camera_third_person_hand_scale).
-            if (!g_first_person_active && (tag.hand == 2 || tag.hand == 3))
+            if (!g_first_person_active && (tag.hand == 2 || tag.hand == 3 ||
+                                           tag.hand == kCarriedLaraDraw))
                 return tag.hand;
             return -1;
         }

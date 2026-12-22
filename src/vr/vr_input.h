@@ -90,6 +90,10 @@ namespace trlvr
     bool vr_input_finger_bones(bool left, float out[31][3]);
     // The move stick is walking Lara this frame (any of W/A/S/D).
     bool vr_input_stick_moving();
+    // Press Escape for 100 ms in the menus (backs out of a pause-menu page).
+    void vr_input_menu_back_pulse();
+    // The gamepad is present and was used more recently than the VR controllers.
+    bool vr_input_gamepad_last_used();
     // Ledge shimmy keys this frame came from hand pulls (not the stick).
     bool vr_input_ledge_hand_keys();
     // The physical trigger of one controller, as last sampled in gameplay.
