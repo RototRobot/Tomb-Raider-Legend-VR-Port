@@ -17,7 +17,8 @@ cl /nologo /EHsc /MT /O2 /W4 /std:c++17 /D_CRT_SECURE_NO_WARNINGS ^
    "%ROOT%src\vr\physics\soft_body.cpp" "%ROOT%src\vr\physics\rear_jiggle.cpp" ^
    "%ROOT%src\vr\physics\rear_shape.cpp" ^
    "%ROOT%src\vr\godmode\board_leash.cpp" "%ROOT%src\vr\menu_panel.cpp" ^
-   "%ROOT%src\vr\finger_input.cpp" ^
+   "%ROOT%src\vr\menu_theme.cpp" ^
+   "%ROOT%src\vr\finger_input.cpp" "%ROOT%src\vr\gyro_aim.cpp" ^
    /link /MACHINE:X86
 if errorlevel 1 (
     echo BUILD FAILED

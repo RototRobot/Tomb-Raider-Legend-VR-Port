@@ -40,6 +40,9 @@ namespace trlvr
     void vr_submit_wait();
     // Counts one game draw call for the 5 s performance line.
     void vr_submit_note_draw();
+    // The next draw is the menu's first this frame and the scene behind its
+    // panels is still to be blurred ([vr] menu_blur).
+    bool vr_submit_wants_menu_blur();
 
     // Default-pool targets the submit path owns; released before a device
     // Reset (which fails while any exist) and re-made on demand.

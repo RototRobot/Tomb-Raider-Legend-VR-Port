@@ -173,12 +173,47 @@ namespace trlvr
     bool vr_project_tracking_point(Eye eye, const float point[3], float* u,
                                    float* v, float* depth);
 
+    // Pointing at the game's menu panel with a controller. The ray in
+    // tracking space (metres), ending on the panel when it meets it, and the
+    // place it points at in the game's own menu cursor coordinates (0..1
+    // from the top left). hit: inside the menu picture. False when no menu
+    // panel is up, the setting is off or the controller is not tracked.
+    struct MenuPointer
+    {
+        bool hit;
+        float u, v;
+        float from[3], to[3];
+    };
+    bool vr_menu_pointer(bool left, MenuPointer* out);
+
+    // The ruins platform under the player on the main menu (2026-12-24): up
+    // while the main menu is and its panel is placed. The clip matrix takes
+    // the model (menu_platform_place) to this eye's clip space, with the
+    // scene's own depth mapping.
+    bool vr_menu_platform_active();
+    // The title scene's name in the game's table; false if there is none.
+    bool vr_menu_scene_name(char out[17]);
+    // Width over height of the menu's picture as it hangs in the room.
+    float vr_menu_panel_aspect();
+    // The menu panel's picture place (u, v, 0, 1; 0..1, v down) to this
+    // eye's clip space, row vectors. False while no menu hangs as a panel.
+    bool vr_menu_panel_clip(Eye eye, float out[4][4]);
+    bool vr_menu_platform_clip(Eye eye, float out[4][4]);
+    // Once per frame: Lara and the title camera where [vr] menu_layout puts
+    // them, by editing the title scene's own table.
+    void vr_menu_layout_frame();
+
     // Latest tracked controller transform relative to the HMD, in engine
     // coordinates and units. This is intentionally independent of the game
     // camera so first-person rendering can compose it with the camera's final
     // camera-to-world transform without feeding controller motion into game
     // simulation.
     bool vr_controller_head_pose(bool left, Mat4* controller_to_head);
+    // Gyro aiming ([controls] gyro_aim), in the same terms: at the eyes,
+    // pointing where the PlayStation pad was turned to. False unless that
+    // pad is what is being played with. Called every frame while aiming;
+    // after a pause it starts from the middle of the view.
+    bool vr_gyro_aim_head_pose(Mat4* aim_to_head);
     // The pointing pose of vr_pointer_tracking_pose, in the same head frame.
     bool vr_pointer_head_pose(bool left, Mat4* pointer_to_head);
 

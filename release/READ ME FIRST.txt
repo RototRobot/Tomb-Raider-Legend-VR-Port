@@ -1,5 +1,5 @@
 ================================================================
-  Tomb Raider: Legend  --  VR mod                    VERSION 1.2.5
+  Tomb Raider: Legend  --  VR mod                    VERSION 1.3.0
 ================================================================
 
 Please report anything that goes wrong (see REPORTING PROBLEMS at the end)
@@ -15,6 +15,30 @@ WHAT YOU NEED
 
 The original game files are not modified. The mod adds files beside trl.exe,
 and its launcher writes a separate patched copy named trl_vr.exe.
+
+
+NEW IN 1.3.0
+------------
+  * New main menu for VR: you stand on a platform inside the title scene,
+    with the menu on your left and Lara on your right. The platform suits
+    the level you last played: ruins, rooftop, jungle, snow or temple.
+  * Point at the main and pause menus with a controller: a laser moves the
+    cursor and the trigger clicks. Stick and buttons still work.
+  * A new look for the main and pause menus: dark, bronze-framed panels
+    with a gold highlight, the scene behind them blurred.
+  * Gyro aiming with a PlayStation pad (DualShock 4 or DualSense), apart
+    from where you look: gyro_aim = 1, or settings panel > Controls. Off by
+    default; connect the pad before you start the game.
+  * With Gesture controls off, in first person: the guns are visible in
+    precision aim, and the crosshair no longer shows with guns holstered.
+  * Swap between a gamepad and the VR controllers at any time by pressing a
+    button on the one you want. The mod no longer swaps by itself while a
+    controller is just lying there.
+  * Protection against a crash when loading several saves in a row from
+    the main menu.
+  * All the menu changes can be adjusted or switched off in the settings
+    panel ("VR menu look", "Main menu platform", "Main menu laid out for
+    VR", "Point at menus").
 
 
 NEW IN 1.2.5
@@ -367,6 +391,11 @@ left stick to switch view, and hold it 1 s to open or close the settings
 panel (the pad works it while open). The right stick also turns the
 first-person and board views.
 
+Gyro aiming (DualShock 4 or DualSense): set gyro_aim = 1, connect the pad,
+then start the game. The guns aim where the pad points; a touchpad click
+brings the aim back to the middle of your view. The game sees the pad as an
+Xbox pad (cross = A, circle = B, square = X, triangle = Y).
+
 
 ------------------------------------------------------------
 PERFORMANCE
@@ -422,6 +451,9 @@ are added on start-up; values you chose are never replaced.
         first_person_no_spread  shots go exactly where the gun points
         ui_scale, hud_scale, binocular_scale    sizes of menus, HUD and
                                 binocular viewfinder
+        menu_pointer            point at the menus with a controller
+        menu_style              the dark, bronze-framed menu look
+        menu_platform, menu_layout    the VR main menu
         hud_follow_degrees      the HUD stays put until you look this far
                                 away (0 = use hud_follow)
         hud_lock_height, hud_height_degrees   the HUD at a fixed height
@@ -450,6 +482,7 @@ are added on start-up; values you chose are never replaced.
         turn_mode               smooth / snap  (snap_turn_degrees)
         hand_collision          hands stop at walls and floors
         gear_menu               cross / radial (third person)
+        gyro_aim                aim by turning a PlayStation pad (restart)
 
 To start over with all defaults, rename trlvr.ini and start the game once.
 
@@ -490,5 +523,6 @@ folder; GOG: rename D3D9.dll.gog-dxwrapper back to D3D9.dll.
     d3d9.dll   d3d9_dxvk.dll   openxr_loader.dll   openvr_api.dll
     trlvr_launcher.exe
     trlvr_actions.json   bindings_*.json
+    trlvr_models   trlvr_luts   (folders)
     trlvr.ini   trlvr.log*   trlvr_crash.dmp*   trl_vr.exe
     trlvr_launcher.log   trl_vr_d3d9.log

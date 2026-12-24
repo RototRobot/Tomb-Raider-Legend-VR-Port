@@ -766,6 +766,78 @@ namespace trlvr
                        "when it opened, like the main menu. Off: it follows "
                        "the headset. The gameplay HUD has its own HUD follow "
                        "above.");
+            toggle("Point at menus", &c.menu_pointer, L"vr", L"menu_pointer",
+                   "Point a controller at the game's main and pause menus and "
+                   "pull its trigger to click. The thumbstick and buttons "
+                   "still work.");
+            slider("Menu distance", &c.menu_distance, 0.5f, 10.0f, "%.1f m",
+                   L"vr", L"menu_distance",
+                   "How far away the main and pause menus are. They keep the "
+                   "same apparent size.");
+            toggle("VR menu look", &c.menu_style, L"vr", L"menu_style",
+                   "On: the main and pause menus in a dark panel with a "
+                   "bronze frame and a gold highlight. Off: the game's own "
+                   "look.");
+            if (c.menu_style)
+            {
+                slider("Menu darkness", &c.menu_opacity, 0.2f, 1.0f, "%.2f",
+                       L"vr", L"menu_opacity",
+                       "How dark the menu panels are. 1 = nothing behind them "
+                       "shows through.");
+                toggle("Blur behind menus", &c.menu_blur, L"vr", L"menu_blur",
+                       "Blurs what shows through the menu panels.");
+            }
+            toggle("Main menu platform", &c.menu_platform, L"vr",
+                   L"menu_platform",
+                   "Stand on a platform on the main menu. Which one depends on "
+                   "the level you last played.");
+            if (c.menu_platform)
+            {
+                slider("Platform size", &c.menu_platform_size, 2.0f, 20.0f,
+                       "%.1f m", L"vr", L"menu_platform_size",
+                       "How far across the platform is.");
+                slider("Platform floor below you", &c.menu_platform_height,
+                       0.3f, 3.0f, "%.2f m", L"vr", L"menu_platform_height",
+                       "How far below your head its floor is. Set it to your "
+                       "eye height so the floor meets your feet.");
+                slider("Platform turn", &c.menu_platform_turn, -180.0f,
+                       180.0f, "%.0f deg", L"vr", L"menu_platform_turn",
+                       "Turns the platform round you. 0 = its open corner "
+                       "straight ahead.");
+                toggle("Scenery can cover the platform",
+                       &c.menu_platform_scenery, L"vr",
+                       L"menu_platform_scenery",
+                       "On: Lara and the rocks of the title scene hide the "
+                       "platform where they are nearer. Off: it is always "
+                       "drawn over them.");
+            }
+            toggle("Main menu laid out for VR", &c.menu_layout, L"vr",
+                   L"menu_layout",
+                   "On: the main menu turned to the left, "
+                   "Lara standing on the platform to the right. Off: where "
+                   "the game puts them on a monitor.");
+            if (c.menu_layout)
+            {
+                slider("Menu to the left", &c.menu_turn, -60.0f, 60.0f,
+                       "%.0f deg", L"vr", L"menu_turn",
+                       "How far the main menu is turned to your left.");
+                slider("Lara's distance", &c.menu_lara_distance, 0.5f, 10.0f,
+                       "%.1f m", L"vr", L"menu_lara_distance",
+                       "How far from you Lara stands on the main menu.");
+                slider("Lara to the right", &c.menu_lara_side, -180.0f,
+                       180.0f, "%.0f deg", L"vr", L"menu_lara_side",
+                       "How far to your right she stands.");
+                slider("Lara turned", &c.menu_lara_turn, -180.0f, 180.0f,
+                       "%.0f deg", L"vr", L"menu_lara_turn",
+                       "Turns her on the spot.");
+                slider("Lara up / down", &c.menu_lara_up, -1.5f, 1.5f,
+                       "%.2f m", L"vr", L"menu_lara_up",
+                       "Raises or lowers her if her feet miss the floor.");
+                slider("Scenery turn", &c.menu_scene_turn, -180.0f, 180.0f,
+                       "%.0f deg", L"vr", L"menu_scene_turn",
+                       "Turns the scenery round you, to centre the "
+                       "waterfall.");
+            }
             toggle("Hide the gameplay HUD", &c.hide_gameplay_hud, L"vr",
                    L"hide_gameplay_hud",
                    "Turns off the head-locked gameplay HUD (health, ammo, "
@@ -2063,6 +2135,28 @@ namespace trlvr
                    L"controller_aim",
                    "First person: weapons aim along the controller. Off: "
                    "along the centre of the headset's view.");
+            static const bool gyro_at_start = c.gyro_aim;
+            toggle("Gyro aiming (PlayStation pad)", &c.gyro_aim, L"controls",
+                   L"gyro_aim",
+                   "The guns aim where a DualShock 4 or DualSense points, "
+                   "apart from where you look. Connect the pad before you "
+                   "start the game. The touchpad click brings the aim back "
+                   "to the middle of the view. While you play on the pad, "
+                   "Hands on controllers and Gesture controls are off; they "
+                   "return when you use the VR controllers.");
+            if (c.gyro_aim && !gyro_at_start)
+                ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f),
+                                   "Restart the game for this to apply.");
+            if (c.gyro_aim)
+            {
+                slider("Gyro speed", &c.gyro_sensitivity, 0.2f, 5.0f, "%.1f",
+                       L"controls", L"gyro_sensitivity",
+                       "1 = the aim turns exactly as far as the pad.");
+                slider("Gyro range", &c.gyro_limit_degrees, 10.0f, 80.0f,
+                       "%.0f degrees", L"controls", L"gyro_limit_degrees",
+                       "How far the aim can leave the middle of your view; "
+                       "beyond it, turning your head takes the aim along.");
+            }
             toggle("3D crosshair", &c.vr_crosshair, L"controls",
                    L"vr_crosshair",
                    "A crosshair at the point the shot will hit, instead of "

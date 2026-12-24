@@ -1,5 +1,6 @@
 #include "menu_watermark.h"
 
+#include "ui_space.h"
 #include "vr_backend.h"
 #include "../common/log.h"
 #include "../common/version.h"
@@ -24,6 +25,10 @@ namespace trlvr
         const uintptr_t kFontSetCursor = 0x00431670;    // static (float x, float y)
         const uintptr_t kFontPrintFormatted = 0x004323D0; // thiscall (text, backdrop)
 
+        const uintptr_t kFontSetScale = 0x00431860;     // static (float x, float y)
+        const uintptr_t kFontScaleX = 0x01077254;       // what it stores
+        const uintptr_t kFontScaleY = 0x0107F260;
+
         using PFN_SetCursor = void(__cdecl*)(float, float);
         using PFN_PrintFormatted = void(__thiscall*)(void*, const char*, int);
 
@@ -47,10 +52,32 @@ namespace trlvr
                 : backend == VrBackendOpenVr
                     ? "TRL VR " TRLVR_VERSION " (OpenVR)"
                     : "TRL VR " TRLVR_VERSION " (no headset)";
-            // TR7-Menu-Hook prints at (5, 430) in the 640x480 layout; this
-            // goes on the line above it.
-            reinterpret_cast<PFN_SetCursor>(kFontSetCursor)(5.0f, 414.0f);
-            reinterpret_cast<PFN_PrintFormatted>(kFontPrintFormatted)(font, text, 0);
+            const auto set_cursor =
+                reinterpret_cast<PFN_SetCursor>(kFontSetCursor);
+            const auto print =
+                reinterpret_cast<PFN_PrintFormatted>(kFontPrintFormatted);
+            float left = 0.0f, bottom = 0.0f;
+            const int box = ui_main_menu_box(&left, &bottom);
+            if (box < 0)
+            {
+                // TR7-Menu-Hook prints at (5, 430) in the game's 512x448
+                // layout; this goes on the line above it.
+                set_cursor(5.0f, 414.0f);
+                print(font, text, 0);
+                return;
+            }
+            // Small, just under the main menu's panel (user 2026-12-24);
+            // the queued text keeps its own scale.
+            if (box == 0)
+                return;
+            const float x = *reinterpret_cast<const float*>(kFontScaleX);
+            const float y = *reinterpret_cast<const float*>(kFontScaleY);
+            const auto set_scale =
+                reinterpret_cast<PFN_SetCursor>(kFontSetScale);
+            set_scale(x * 0.62f, y * 0.62f);
+            set_cursor((left + 0.012f) * 512.0f, (bottom + 0.010f) * 448.0f);
+            print(font, text, 0);
+            set_scale(x, y);
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
         {

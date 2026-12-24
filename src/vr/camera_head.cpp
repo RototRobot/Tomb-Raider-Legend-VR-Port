@@ -512,8 +512,16 @@ namespace trlvr
         // combat "state" read by retail_combat_state is never zero in
         // third person (log 2026-10-06: 0x01..0x2D while walking), so it
         // cannot say whether the guns are drawn.
+        // Precision aim (state 0x20) is guns out too: entering it, the
+        // game's aim update (0x005ACDD1) calls playerInvEndCombatMode, which
+        // clears both bits while she still holds and fires the guns. With
+        // the hands on the controllers and gestures off that hid them
+        // (player report, 2026-12-24).
+        int retail_combat_state();
         bool retail_weapons_out()
         {
+            if (retail_combat_state() == 0x20)
+                return true;
             __try
             {
                 const unsigned char* player =
@@ -698,6 +706,14 @@ namespace trlvr
         // hands (2/3), so the box's dark surround leaves her pixels and she
         // is drawn in front of the hidden board world outside the box.
         const int kCarriedLaraDraw = 4;
+        // Main menu: the title scene's Lara, kept in front of the ruins
+        // platform she stands on (vr_submit draw_menu_platform).
+        const int kTitleLaraDraw = 5;
+        bool title_lara_instance(const void* instance)
+        {
+            return instance && vr_menu_platform_active() &&
+                   instance == *reinterpret_cast<void* const*>(0x01113154);
+        }
         int carried_lara_draw_tag(bool carried)
         {
             if (!carried || !vr_diorama_active())
@@ -1351,6 +1367,26 @@ namespace trlvr
             }
             g_aim_from_controller = false;
             Mat4 controller_to_head;
+            // Gyro aiming: the pad's ray from the eyes, while the guns are
+            // out (lock-on and precision aim in third person always are).
+            const bool gyro_aim =
+                (!first_person_aim ||
+                 (!excalibur_held() && retail_weapons_out())) &&
+                vr_gyro_aim_head_pose(&controller_to_head);
+            if (gyro_aim)
+            {
+                const Mat4 aimed = controller_to_head * camera_to_world;
+                float ray[3] = { aimed.m[2][0], aimed.m[2][1],
+                                 aimed.m[2][2] };
+                if (normalise3(ray) > 0.5f && std::isfinite(ray[0]) &&
+                    std::isfinite(ray[1]) && std::isfinite(ray[2]))
+                {
+                    for (int i = 0; i < 3; ++i)
+                        direction[i] = ray[i];
+                    // Its impact is probed as a controller's is.
+                    g_aim_from_controller = first_person_aim;
+                }
+            }
             const bool grip_aim = first_person_aim &&
                 config().controller_aim && config().hand_model == 2 &&
                 first_person_grip_aim_ready();
@@ -1361,7 +1397,7 @@ namespace trlvr
                 log("aim: Excalibur drawn -- aimed with the headset and the "
                     "game's auto-aim; swing it to attack");
             }
-            if (first_person_aim && config().controller_aim &&
+            if (first_person_aim && !gyro_aim && config().controller_aim &&
                 !excalibur_held() &&
                 (grip_aim
                     ? vr_controller_grip_head_pose(aim_hand_left(),
@@ -1528,7 +1564,7 @@ namespace trlvr
                 if (first_person_aim)
                     log("aim: %s target published -> "
                         "elevation %.1f heading %.1f, range %.1f",
-                        g_aim_from_controller
+                        gyro_aim ? "gyro pad" : g_aim_from_controller
                             ? (aim_hand_left() ? "left-controller"
                                                     : "right-controller")
                                               : "headset centre-ray",
@@ -7726,9 +7762,9 @@ namespace trlvr
             const short marker = *reinterpret_cast<short*>(inst + 0xBE);
             if (marker == 4 || marker == 6)
                 return; // on its hip: the holster draw owns it
-            const bool drawn = (g_bike.riding
-                                    ? weapon_drawn_in_hand(side)
-                                    : vr_input_holster_hand_drawn(side == 0)) &&
+            // Not the holster gesture itself: with gestures off it never
+            // reads drawn, and the flashes stayed at her hidden hand.
+            const bool drawn = weapon_drawn_in_hand(side) &&
                                !laras_long_gun_held();
             Mat4 root;
             if (drawn)
@@ -20416,7 +20452,8 @@ namespace trlvr
                 // carry, the push and the soft parts).
                 rear_soft_prepare(instance);
                 const int outer_cpu_draw = g_current_hand_cpu_draw;
-                g_current_hand_cpu_draw = carried_lara_draw_tag(carried);
+                g_current_hand_cpu_draw = title_lara_instance(instance)
+                    ? kTitleLaraDraw : carried_lara_draw_tag(carried);
                 g_draw_instance(instance, a2, a3, a4, a5, model, a7,
                                 colour, transform);
                 g_current_hand_cpu_draw = outer_cpu_draw;
@@ -28999,6 +29036,12 @@ namespace trlvr
         if (first_person && config().gesture_controls &&
             !vr_input_holster_combat_held())
             return false;
+        // Gestures off: the game's own guns-out flag or precision aim. The
+        // combat state above is never zero, so the crosshair also showed
+        // with the guns holstered (user 2026-12-24).
+        if (first_person && !config().gesture_controls &&
+            !retail_weapons_out())
+            return false;
         const DWORD now = GetTickCount();
         if (!g_combat_reticle_time || now - g_combat_reticle_time > 200)
             return false;
@@ -29135,7 +29178,8 @@ namespace trlvr
             }
             // Third-person controller hands (camera_third_person_hand_scale).
             if (!g_first_person_active && (tag.hand == 2 || tag.hand == 3 ||
-                                           tag.hand == kCarriedLaraDraw))
+                                           tag.hand == kCarriedLaraDraw ||
+                                           tag.hand == kTitleLaraDraw))
                 return tag.hand;
             return -1;
         }

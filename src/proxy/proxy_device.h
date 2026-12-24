@@ -230,7 +230,9 @@ namespace trlvr
             // The theatre and diorama surrounds are drawn from here on the
             // real device, against the game's viewport and constants; the
             // scene capture reads them back.
-            if (vr_dark_room_active() || hud_capture_scene_active())
+            if (vr_dark_room_active() || hud_capture_scene_active() ||
+                (ui_drawing_interface() && vr_menu_platform_active()) ||
+                vr_submit_wants_menu_blur())
                 stereo_restore_game_state(_device);
             vr_submit_note_draw();
             {
@@ -319,14 +321,17 @@ namespace trlvr
             // (see below), by depth range, not by switching the depth test
             // off.
             bool hands_in_front = false;
-            if (vr_dark_room_active() && !camera_first_person_active())
+            // 5: the main menu's Lara, in front of the platform (camera_head).
+            const int gpu_hand = camera_first_person_current_gpu_hand();
+            if ((vr_dark_room_active() ||
+                 (gpu_hand == 5 && vr_menu_platform_active())) &&
+                !camera_first_person_active())
             {
-                const int gpu_hand = camera_first_person_current_gpu_hand();
                 IDirect3DSurface9* depth = nullptr;
                 D3DSURFACE_DESC depth_desc{};
                 // 4: Lara carried in the diorama (camera_head).
                 const bool stencil = (gpu_hand == 2 || gpu_hand == 3 ||
-                                      gpu_hand == 4) &&
+                                      gpu_hand == 4 || gpu_hand == 5) &&
                     SUCCEEDED(_device->GetDepthStencilSurface(&depth)) &&
                     depth && SUCCEEDED(depth->GetDesc(&depth_desc)) &&
                     (depth_desc.Format == D3DFMT_D24S8 ||
@@ -364,7 +369,11 @@ namespace trlvr
                     // 2026-10-14). They are squeezed into the front sliver of
                     // the depth range instead: nearer than anything else,
                     // and still sorted against themselves and each other.
-                    hands_in_front = vr_diorama_active();
+                    // The main menu's Lara too: a plant of the jungle scene
+                    // in front of her new place hid part of her leg (user
+                    // 2026-12-24). The platform covers such things.
+                    hands_in_front = vr_diorama_active() ||
+                        (gpu_hand == 5 && !config().menu_platform_scenery);
                 }
             }
 

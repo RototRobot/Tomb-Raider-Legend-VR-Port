@@ -17,10 +17,10 @@ available.
 > about that.
 
 > [!NOTE]
-> **Version 1.2.5.** It is playable from start to finish in third person and
+> **Version 1.3.0.** It is playable from start to finish in third person and
 > most of the way in first person. Bug reports with logs are very welcome; see
 > [Troubleshooting](#troubleshooting). What changed is in
-> [`release/RELEASE_NOTES_1.2.5.md`](release/RELEASE_NOTES_1.2.5.md).
+> [`release/RELEASE_NOTES_1.3.0.md`](release/RELEASE_NOTES_1.3.0.md).
 
 > [!IMPORTANT]
 > **Windows may block this mod from running.**
@@ -194,6 +194,9 @@ place under both. The main menu shows the version and the runtime in use.
 
 ### Interface and comfort
 
+- **A main menu made for VR**: you stand on a platform that suits the level you
+  last played, with the menu on your left and Lara on your right
+- **Point at the main and pause menus** with a controller; the trigger clicks
 - **HUD on its own layer**, drawn at a comfortable size with a gentle head
   follow, and by default locked at a set height so you glance down at it like
   a dashboard (`hud_lock_height`, `hud_height_degrees`); menus are
@@ -211,7 +214,8 @@ place under both. The main menu shows the version and the runtime in use.
   `trlvr.ini`: cameras, picture, body physics, god mode, theatre, diorama and
   controls. Its *Holster setup* and *Hand calibration* buttons start those
   in game.
-- **The game's own menus are left as they are.** During a level the pause
+- **The game's own menus keep their entries**; only their look and place
+  change (`menu_style`, `menu_layout`). During a level the pause
   menu's *Display* entries do nothing, because rebuilding the display there
   is something VR does not survive; change them in the Setup dialog.
 - **Five languages**: the mod's own text follows the game's language (English,
@@ -368,6 +372,24 @@ VR features to it:
 The game's rumble goes to whichever you used last, the gamepad or the VR
 controllers.
 
+#### Gyro aiming with a PlayStation pad
+
+`gyro_aim = 1` under `[controls]` (or "Gyro aiming" in the settings panel, then
+restart the game) aims the guns by turning a DualShock 4 or DualSense, apart
+from where you look. Connect the pad before starting the game; the game then
+sees it as an Xbox pad (cross = A, circle = B, square = X, triangle = Y).
+
+- The aim starts in the middle of your view when the guns come out. The
+  touchpad click brings it back there.
+- `gyro_sensitivity` (1 = the aim turns as far as the pad) and
+  `gyro_limit_degrees` (how far it may leave the middle of the view).
+- While you play on the pad, Hands on controllers and Gesture controls are off;
+  they return when you use the VR controllers.
+- Lay the pad still for a second now and then if the aim drifts: that is when it
+  learns its drift.
+- Over Bluetooth, other programs that read the pad through DirectInput may get
+  nothing from it until it is reconnected.
+
 ### Developer keys
 
 Mostly for diagnosing problems. Each writes what it did to `trlvr.log`.
@@ -460,6 +482,9 @@ first and third person at any time in gameplay.
 | `ladder_climb` / `ledge_climb` (`[controls]`) | `physics` | First-person ladders, vines and ledges: `physics` (your view hangs from your gripping hand) or `stroke` (the older hand-stroke controls) |
 | `god_stretch_range` | `0` | Board view: metres your god hands reach out past your real arm (0 = off) |
 | `ui_scale` | `0.6` | Size of menus, loading screens and movies |
+| `menu_pointer` | `1` | Point at the main and pause menus with a controller |
+| `menu_style`, `menu_opacity`, `menu_blur` | `1`, `0.75`, `1` | The dark, bronze-framed menu look, how dark it is, and the blur behind it (`menu_style = 0`: the game's own look) |
+| `menu_layout`, `menu_platform` | `1`, `1` | The main menu laid out for VR, and the platform under you |
 | `hud_scale` | `0.6` | Size of the gameplay HUD |
 | `binocular_scale` | `0.6` | Size of the binocular viewfinder |
 | `hud_follow_degrees` | `90` | The gameplay HUD stays put while you look within this many degrees of it, then glides back in front (0 = use `hud_follow`) |
@@ -586,6 +611,7 @@ d3d9.dll   d3d9_dxvk.dll   openxr_loader.dll   openvr_api.dll   trlvr_launcher.e
 trlvr_actions.json   bindings_*.json
 trlvr.ini   trlvr.log*   trlvr_crash.dmp*   trl_vr.exe
 trlvr_launcher.log   trl_vr_d3d9.log
+trlvr_models   trlvr_luts   (folders)
 ```
 
 On GOG, rename `D3D9.dll.gog-dxwrapper` back to `D3D9.dll`. The game's own

@@ -94,10 +94,18 @@ namespace trlvr
     void vr_input_menu_back_pulse();
     // The gamepad is present and was used more recently than the VR controllers.
     bool vr_input_gamepad_last_used();
+    // The PlayStation pad read for its gyro is what is being played with.
+    bool vr_input_gyro_pad_in_use();
     // Ledge shimmy keys this frame came from hand pulls (not the stick).
     bool vr_input_ledge_hand_keys();
     // The physical trigger of one controller, as last sampled in gameplay.
     bool vr_input_trigger_held(bool left);
+    // The hand whose ray points at the game's menus (the last one to pull its
+    // trigger there; the main hand at first).
+    bool vr_input_menu_pointer_left();
+    // How visible its laser is: 1 pointing, fading to 0 when the stick or a
+    // button takes over.
+    float vr_input_menu_pointer_fade();
     // Pouch item 0 = grenade (belt), 1 = medipack (chest), 2 = flare (the
     // grenade's pouch, in levels that give flares instead): its body
     // position (metres: right, up, forward) and the hand holding it (-1).

@@ -65,7 +65,10 @@ set SRC=%SRC% "%ROOT%src\vr\physics\rear_jiggle.cpp"
 set SRC=%SRC% "%ROOT%src\vr\physics\rear_shape.cpp"
 set SRC=%SRC% "%ROOT%src\vr\godmode\board_leash.cpp"
 set SRC=%SRC% "%ROOT%src\vr\menu_panel.cpp"
+set SRC=%SRC% "%ROOT%src\vr\menu_theme.cpp"
 set SRC=%SRC% "%ROOT%src\vr\finger_input.cpp"
+set SRC=%SRC% "%ROOT%src\vr\gyro_aim.cpp"
+set SRC=%SRC% "%ROOT%src\vr\gyro_pad.cpp"
 
 rem OpenXR (the default backend): headers and the import library of
 rem openxr_loader.dll (third_party\openxr, built from the Khronos 1.1.63
@@ -101,7 +104,7 @@ rem Deliberately NOT linking d3d9.lib: this DLL *is* d3d9.dll, and an import
 rem library would make it import from itself. Every entry point is resolved
 rem from the backend with GetProcAddress instead. dxguid.lib supplies the
 rem interface IIDs only, and pulls in no DLL.
-link %LFLAGS% "%OUT%\*.obj" "%OPENXRLIB%" /DELAYLOAD:openxr_loader.dll delayimp.lib dxguid.lib user32.lib kernel32.lib advapi32.lib winmm.lib ole32.lib windowscodecs.lib
+link %LFLAGS% "%OUT%\*.obj" "%OPENXRLIB%" /DELAYLOAD:openxr_loader.dll delayimp.lib dxguid.lib user32.lib kernel32.lib advapi32.lib winmm.lib ole32.lib windowscodecs.lib hid.lib cfgmgr32.lib
 if errorlevel 1 (
     echo BUILD FAILED ^(link^)
     exit /b 1

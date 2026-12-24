@@ -525,6 +525,36 @@ namespace trlvr
         // The in-game pause menu: true pins it
         // level in the room at the heading the head had when it opened.
         bool pause_world_locked = true;
+        // The main and pause menus as a panel in the room this many metres
+        // away (0 = as before 1.3.0: no depth, like a picture at infinity).
+        float menu_distance = 2.0f;
+        // Point at the menus with a controller: a laser moves the game's own
+        // menu cursor, the trigger clicks.
+        bool menu_pointer = true;
+        // The ruins platform under the player on the main menu: metres
+        // across, how far below the head its floor is, turned to the left
+        // (degrees), and whether the title scene can hide it.
+        bool menu_platform = true;
+        float menu_platform_size = 9.7f;
+        float menu_platform_height = 1.51f;
+        float menu_platform_turn = -16.0f;
+        bool menu_platform_scenery = false;
+        // The dark, bronze-framed look of the main and pause menus with a
+        // gold highlight. Off: the game's own.
+        bool menu_style = true;
+        // How dark its panels are (0..1), and the scene behind them blurred.
+        float menu_opacity = 0.75f;
+        bool menu_blur = true;
+        // The main menu laid out for VR: the menu turned to the left, Lara standing on the floor on the right
+        // (metres away, degrees to the right, degrees turned on the spot,
+        // metres up), the scenery turned (degrees).
+        bool menu_layout = true;
+        float menu_turn = 8.0f;
+        float menu_lara_distance = 2.2f;
+        float menu_lara_side = 30.0f;
+        float menu_lara_turn = 0.0f;
+        float menu_lara_up = 0.0f;
+        float menu_scene_turn = 0.0f;
         // Hide the gameplay HUD (health, ammo, prompts) outright instead of
         // letting it fade. World markers and the binocular view stay.
         bool hide_gameplay_hud = false;
@@ -669,6 +699,13 @@ namespace trlvr
         // First-person weapons aim along the right controller instead of
         // the headset centre ray.
         bool controller_aim = true;
+        // Gyro aiming with a PlayStation pad (gyro_pad.cpp), started with
+        // the game: the guns aim where the pad points, apart from the head.
+        // Its turn times gyro_sensitivity; never further than
+        // gyro_limit_degrees from the middle of the view.
+        bool gyro_aim = false;
+        float gyro_sensitivity = 1.0f;
+        float gyro_limit_degrees = 40.0f;
         // Replace the game's flat combat reticles with a 3D crosshair at the
         // point the shot will actually hit (first person only).
         bool vr_crosshair = true;

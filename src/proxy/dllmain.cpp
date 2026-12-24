@@ -4,6 +4,7 @@
 // first, so this file sitting next to trl.exe is the whole injection story --
 // no launcher, no injector, nothing patched on disk.
 
+#include "../vr/gyro_pad.h"
 #include "../vr/hook.h"
 #include "../vr/tune.h"
 #include "../vr/vr_session.h"
@@ -192,6 +193,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
                 config().look_speed, config().look_vertical);
         }
         hook_apply_settings_overrides();
+        if (config().gyro_aim)
+            gyro_pad_patch();
         break;
     }
     case DLL_PROCESS_DETACH:

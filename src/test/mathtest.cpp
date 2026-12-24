@@ -110,7 +110,10 @@ namespace
 #include "rear_jiggle_tests.inc"
 #include "rear_shape_tests.inc"
 #include "board_leash_tests.inc"
+#include "../vr/menu_theme.h"
 #include "menu_panel_tests.inc"
+#include "../vr/gyro_aim.h"
+#include "gyro_aim_tests.inc"
 #include "finger_input_tests.inc"
 
 static void test_go_go_reach()
@@ -159,6 +162,11 @@ int main()
     test_rear_shape();
     test_board_leash();
     test_menu_panel();
+    test_game_menu_panel();
+    test_menu_rows();
+    test_menu_platform();
+    test_menu_theme();
+    test_gyro_aim();
     test_finger_input();
     test_go_go_reach();
     printf("  %d god-mode checks run quietly\n\n", g_quiet_checks);

@@ -105,6 +105,11 @@ Right menu held             Board mode: flick Lara over (board_god_hand)
 
 MENU CONTROLS
 -------------
+Point a controller          Move the menu cursor; that hand's trigger clicks
+                            (main and pause menus; menu_pointer = 0 turns
+                            it off). The other hand takes over when you pull
+                            its trigger at the menu. Using the stick or A
+                            hides the laser until you move your hand.
 Left stick                  Navigate (arrow keys)
 Jump button                 Select (Enter)
 Right trigger               Select (Enter)

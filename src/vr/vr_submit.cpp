@@ -9,6 +9,7 @@
 #include "vr_input.h"
 #include "hud_capture.h"
 #include "ui_space.h"
+#include "menu_theme.h"
 #include "menu_panel.h"
 #include "sharpen.h"
 #include "../proxy/overlay.h"
@@ -333,7 +334,8 @@ namespace trlvr
 
         void draw_hand_lines(IDirect3DSurface9* back,
                              const D3DSURFACE_DESC& desc,
-                             const DebugLineVertex* lines, unsigned used)
+                             const DebugLineVertex* lines, unsigned used,
+                             bool blend = false)
         {
             if (!used || !g_device)
                 return;
@@ -357,7 +359,17 @@ namespace trlvr
                 g_device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
                 g_device->SetRenderState(D3DRS_ZENABLE, FALSE);
                 g_device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
-                g_device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+                g_device->SetRenderState(D3DRS_ALPHABLENDENABLE, blend);
+                if (blend)
+                {
+                    g_device->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE,
+                                             FALSE);
+                    g_device->SetRenderState(D3DRS_SRCBLEND,
+                                             D3DBLEND_SRCALPHA);
+                    g_device->SetRenderState(D3DRS_DESTBLEND,
+                                             D3DBLEND_INVSRCALPHA);
+                    g_device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+                }
                 g_device->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
                 g_device->SetRenderState(D3DRS_LIGHTING, FALSE);
                 g_device->SetRenderState(D3DRS_FOGENABLE, FALSE);
@@ -1660,6 +1672,433 @@ namespace trlvr
         // A stencil value that the dark's test (kRoundBase, mask 0x83)
         // shares but the world inside (base +-1) and the hands do not.
         const unsigned kRoundPlate = 0x82;
+
+        // The main menu's floor (user 2026-12-24): the ruins platform under
+        // the player, over the finished title scene and under the menu,
+        // once per frame before the first interface draw.
+        bool g_platform_drawn = false;
+        bool platform_ready(unsigned* vertex_count, unsigned* triangles);
+        void platform_bind();
+        void platform_release();
+
+        void draw_menu_platform()
+        {
+            if (g_platform_drawn || !g_device || !stereo_same_frame_active() ||
+                !vr_menu_platform_active())
+                return;
+            IDirect3DSurface9* surface = nullptr;
+            if (FAILED(g_device->GetRenderTarget(0, &surface)) || !surface)
+                return;
+            D3DSURFACE_DESC desc{};
+            const bool sized = SUCCEEDED(surface->GetDesc(&desc)) &&
+                desc.Width >= 2 && desc.Height &&
+                (!stereo_eye_width() ||
+                 (desc.Width == 2 * stereo_eye_width() &&
+                  desc.Height == stereo_eye_height()));
+            surface->Release();
+            IDirect3DSurface9* depth = nullptr;
+            D3DSURFACE_DESC depth_desc{};
+            const bool has_depth =
+                SUCCEEDED(g_device->GetDepthStencilSurface(&depth)) && depth &&
+                SUCCEEDED(depth->GetDesc(&depth_desc));
+            const bool stencil = depth_desc.Format == D3DFMT_D24S8 ||
+                                 depth_desc.Format == D3DFMT_D24FS8 ||
+                                 depth_desc.Format == D3DFMT_D24X4S4 ||
+                                 depth_desc.Format == D3DFMT_D15S1;
+            if (depth)
+                depth->Release();
+            if (!sized || !has_depth)
+            {
+                static bool reported = false;
+                if (!reported)
+                {
+                    reported = true;
+                    log("menu: platform waiting for the eye target with a "
+                        "depth buffer (%ux%u)", desc.Width, desc.Height);
+                }
+                return;
+            }
+            g_platform_drawn = true;
+            D3DMATRIX clip[2]{};
+            unsigned vertices = 0, triangles = 0;
+            if (!vr_menu_platform_clip(EyeLeft, clip[0].m) ||
+                !vr_menu_platform_clip(EyeRight, clip[1].m) ||
+                !platform_ready(&vertices, &triangles))
+                return;
+            IDirect3DStateBlock9* state = nullptr;
+            if (FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &state)) ||
+                !state)
+                return;
+            state->Capture();
+            D3DVIEWPORT9 old_viewport{};
+            g_device->GetViewport(&old_viewport);
+            const bool began = SUCCEEDED(g_device->BeginScene());
+            float min_z = 0.0f, max_z = 1.0f;
+            if (!vr_world_viewport_depth(&min_z, &max_z) || !(max_z > min_z))
+            {
+                min_z = 0.0f;
+                max_z = 1.0f;
+            }
+            g_device->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+            if (!config().menu_platform_scenery)
+            {
+                // Over the scenery: only its own parts hide each other.
+                const D3DVIEWPORT9 whole = { 0, 0, desc.Width, desc.Height,
+                                             0.0f, 1.0f };
+                g_device->SetViewport(&whole);
+                g_device->Clear(0, nullptr, D3DCLEAR_ZBUFFER, 0, 1.0f, 0);
+            }
+            D3DMATRIX identity{};
+            identity._11 = identity._22 = identity._33 = identity._44 = 1.0f;
+            g_device->SetVertexShader(nullptr);
+            g_device->SetPixelShader(nullptr);
+            g_device->SetTransform(D3DTS_WORLD, &identity);
+            g_device->SetTransform(D3DTS_VIEW, &identity);
+            const struct { D3DRENDERSTATETYPE name; DWORD value; } states[] = {
+                { D3DRS_LIGHTING, FALSE }, { D3DRS_FOGENABLE, FALSE },
+                { D3DRS_ALPHATESTENABLE, FALSE },
+                { D3DRS_ALPHABLENDENABLE, FALSE },
+                { D3DRS_CLIPPLANEENABLE, 0 }, { D3DRS_CLIPPING, TRUE },
+                { D3DRS_CULLMODE, D3DCULL_NONE },
+                { D3DRS_SRGBWRITEENABLE, FALSE },
+                // Never over Lara, whose pixels proxy_device marked.
+                { D3DRS_STENCILENABLE, DWORD(stencil ? TRUE : FALSE) },
+                { D3DRS_TWOSIDEDSTENCILMODE, FALSE },
+                { D3DRS_STENCILFUNC, D3DCMP_NOTEQUAL },
+                { D3DRS_STENCILREF, kTheatreHandStencil },
+                { D3DRS_STENCILMASK, 0xFF }, { D3DRS_STENCILWRITEMASK, 0 },
+                { D3DRS_DEPTHBIAS, 0 }, { D3DRS_SLOPESCALEDEPTHBIAS, 0 },
+                { D3DRS_COLORWRITEENABLE, 0x0F },
+                { D3DRS_FILLMODE, D3DFILL_SOLID },
+                { D3DRS_SHADEMODE, D3DSHADE_GOURAUD },
+                { D3DRS_ZENABLE, TRUE }, { D3DRS_ZWRITEENABLE, TRUE },
+                { D3DRS_ZFUNC, D3DCMP_LESSEQUAL } };
+            for (const auto& s : states)
+                g_device->SetRenderState(s.name, s.value);
+            const struct { D3DTEXTURESTAGESTATETYPE name; DWORD value; }
+                stage[] = {
+                { D3DTSS_COLOROP, D3DTOP_MODULATE },
+                { D3DTSS_COLORARG1, D3DTA_TEXTURE },
+                { D3DTSS_COLORARG2, D3DTA_DIFFUSE },
+                { D3DTSS_ALPHAOP, D3DTOP_SELECTARG2 },
+                { D3DTSS_ALPHAARG2, D3DTA_DIFFUSE },
+                { D3DTSS_TEXCOORDINDEX, 0 },
+                { D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE } };
+            for (const auto& s : stage)
+                g_device->SetTextureStageState(0, s.name, s.value);
+            g_device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+            g_device->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+            g_device->SetSamplerState(0, D3DSAMP_MINFILTER,
+                                      D3DTEXF_ANISOTROPIC);
+            g_device->SetSamplerState(0, D3DSAMP_MAXANISOTROPY, 8);
+            g_device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+            g_device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
+            g_device->SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, 0);
+            g_device->SetSamplerState(0, D3DSAMP_MAXMIPLEVEL, 0);
+            g_device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
+            g_device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
+            g_device->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
+            g_device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+            platform_bind();
+            HRESULT hr = D3D_OK;
+            const DWORD eye_width = desc.Width / 2;
+            for (int eye_index = 0; eye_index < 2; ++eye_index)
+            {
+                const D3DVIEWPORT9 viewport = { eye_width * eye_index, 0,
+                                                eye_width, desc.Height, min_z,
+                                                max_z };
+                g_device->SetViewport(&viewport);
+                g_device->SetTransform(D3DTS_PROJECTION, &clip[eye_index]);
+                const HRESULT drawn = g_device->DrawIndexedPrimitive(
+                    D3DPT_TRIANGLELIST, 0, 0, vertices, 0, triangles);
+                if (FAILED(drawn))
+                    hr = drawn;
+            }
+            if (stencil)
+            {
+                // Her marks must not last into the next frame.
+                const D3DVIEWPORT9 whole = { 0, 0, desc.Width, desc.Height,
+                                             0.0f, 1.0f };
+                g_device->SetViewport(&whole);
+                g_device->SetRenderState(D3DRS_STENCILWRITEMASK, 0xFF);
+                g_device->Clear(0, nullptr, D3DCLEAR_STENCIL, 0, 1.0f, 0);
+            }
+            if (began)
+                g_device->EndScene();
+            state->Apply();
+            state->Release();
+            g_device->SetViewport(&old_viewport);
+            static bool reported = false;
+            if (!reported)
+            {
+                reported = true;
+                log("menu: platform drawn (%u triangles, 0x%08lX), %s the "
+                    "scenery, Lara %s", triangles, hr,
+                    config().menu_platform_scenery
+                    ? "depth tested against" : "over",
+                    stencil ? "in front" : "not kept in front (no stencil)");
+            }
+        }
+
+        // The scene behind the menu's dark panels, blurred ([vr] menu_blur):
+        // each eye's finished picture is halved again and again, then
+        // doubled back up to a quarter, which leaves it soft; then it is
+        // drawn in the panels' shape, right under them, before the first
+        // menu draw. One set of textures serves both eyes in turn, so one
+        // eye's picture never runs into the other's.
+        const int kBlurLevels = 6;
+        const int kBlurShown = 1;               // index 1: a quarter
+        IDirect3DTexture9* g_blur[kBlurLevels]{};
+        UINT g_blur_w = 0, g_blur_h = 0;
+        D3DFORMAT g_blur_format = D3DFMT_UNKNOWN;
+        ULONGLONG g_blur_at = 0;
+        bool g_blur_drawn = false;
+        IDirect3DSurface9* resolved_back_buffer(IDirect3DSurface9* back);
+
+        void blur_release()
+        {
+            for (IDirect3DTexture9*& t : g_blur)
+            {
+                if (t)
+                    t->Release();
+                t = nullptr;
+            }
+            g_blur_at = 0;
+        }
+
+        bool blur_ready(UINT width, UINT height, D3DFORMAT format)
+        {
+            if (g_blur[0] && g_blur_w == width && g_blur_h == height &&
+                g_blur_format == format)
+                return true;
+            blur_release();
+            for (int i = 0; i < kBlurLevels; ++i)
+            {
+                const UINT w = width >> (i + 1), h = height >> (i + 1);
+                const HRESULT hr = g_device->CreateTexture(w ? w : 1,
+                    h ? h : 1, 1, D3DUSAGE_RENDERTARGET, format,
+                    D3DPOOL_DEFAULT, &g_blur[i], nullptr);
+                if (FAILED(hr) || !g_blur[i])
+                {
+                    g_blur[i] = nullptr;
+                    blur_release();
+                    static bool reported = false;
+                    if (!reported)
+                    {
+                        reported = true;
+                        log("menu: no textures for the blur (%ux%u format %d, "
+                            "0x%08lX); panels stay plain", w, h, (int)format,
+                            hr);
+                    }
+                    return false;
+                }
+            }
+            g_blur_w = width;
+            g_blur_h = height;
+            g_blur_format = format;
+            return true;
+        }
+
+        // One eye's part of the picture into g_blur[kBlurShown].
+        bool blur_eye(IDirect3DSurface9* picture, const RECT& part)
+        {
+            // The softest level is about 70 pixels wide at any resolution.
+            int deepest = 0;
+            while (deepest + 1 < kBlurLevels &&
+                   (g_blur_w >> (deepest + 2)) >= 60)
+                ++deepest;
+            if (deepest < kBlurShown)
+                deepest = kBlurShown;
+            IDirect3DSurface9* level[kBlurLevels]{};
+            bool ok = true;
+            for (int i = 0; i <= deepest; ++i)
+                ok = ok && SUCCEEDED(g_blur[i]->GetSurfaceLevel(0, &level[i]));
+            ok = ok && SUCCEEDED(g_device->StretchRect(picture, &part,
+                level[0], nullptr, D3DTEXF_LINEAR));
+            for (int i = 1; ok && i <= deepest; ++i)
+                ok = SUCCEEDED(g_device->StretchRect(level[i - 1], nullptr,
+                    level[i], nullptr, D3DTEXF_LINEAR));
+            for (int i = deepest; ok && i > kBlurShown; --i)
+                ok = SUCCEEDED(g_device->StretchRect(level[i], nullptr,
+                    level[i - 1], nullptr, D3DTEXF_LINEAR));
+            for (IDirect3DSurface9* s : level)
+                if (s)
+                    s->Release();
+            return ok;
+        }
+
+        void draw_menu_blur()
+        {
+            IDirect3DSurface9* surface = nullptr;
+            if (!g_device ||
+                FAILED(g_device->GetRenderTarget(0, &surface)) || !surface)
+                return;
+            D3DSURFACE_DESC desc{};
+            const bool sized = SUCCEEDED(surface->GetDesc(&desc)) &&
+                desc.Width >= 256 && desc.Height >= 128 &&
+                (!stereo_eye_width() ||
+                 (desc.Width == 2 * stereo_eye_width() &&
+                  desc.Height == stereo_eye_height()));
+            float clip[2][4][4];
+            MenuBackdrop boxes[8]{};
+            const int count = ui_menu_backdrops(boxes, 8);
+            if (!sized || count <= 0 ||
+                !vr_menu_panel_clip(EyeLeft, clip[0]) ||
+                !vr_menu_panel_clip(EyeRight, clip[1]))
+            {
+                surface->Release();
+                return;
+            }
+            g_blur_drawn = true;
+            const UINT eye_width = desc.Width / 2;
+            IDirect3DSurface9* picture = resolved_back_buffer(surface);
+            if (!picture || !blur_ready(eye_width, desc.Height, desc.Format))
+            {
+                surface->Release();
+                return;
+            }
+            g_blur_at = GetTickCount64();
+            // Both eyes' shapes first: pixels, with the same place in the
+            // blurred picture.
+            struct BlurVertex
+            {
+                float x, y, z, rhw;
+                DWORD colour;
+                float u, v;
+            };
+            static BlurVertex shape[2][8 * 24 * 6];
+            int corners[2] = {};
+            for (int b = 0; b < count; ++b)
+            {
+                MenuThemeVertex mesh[96];
+                const MenuBackdrop& box = boxes[b];
+                const int n = menu_box_mesh(MenuBoxBackdrop, box.x0, box.y0,
+                                            box.x1, box.y1,
+                                            vr_menu_panel_aspect(), box.fade,
+                                            1.0f, mesh, 96);
+                for (int e = 0; e < 2; ++e)
+                {
+                    BlurVertex at[96];
+                    bool ahead = n > 0;
+                    for (int i = 0; i < n && ahead; ++i)
+                    {
+                        float c[4];
+                        for (int k = 0; k < 4; ++k)
+                            c[k] = mesh[i].x * clip[e][0][k] +
+                                   mesh[i].y * clip[e][1][k] + clip[e][3][k];
+                        ahead = c[3] > 0.05f;
+                        if (!ahead)
+                            break;
+                        const float u = 0.5f + 0.5f * c[0] / c[3];
+                        const float v = 0.5f - 0.5f * c[1] / c[3];
+                        const unsigned alpha = (mesh[i].color >> 24) * 255 /
+                                               128;
+                        at[i] = { eye_width * (u + e) - 0.5f,
+                                  desc.Height * v - 0.5f, 0.0f, 1.0f,
+                                  D3DCOLOR_ARGB(alpha, 255, 255, 255), u, v };
+                    }
+                    if (!ahead)
+                        continue;
+                    static const int order[6] = { 0, 1, 2, 3, 2, 1 };
+                    for (int i = 0; i + 3 < n; i += 4)
+                        for (int k : order)
+                            shape[e][corners[e]++] = at[i + k];
+                }
+            }
+            IDirect3DStateBlock9* state = nullptr;
+            if (FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &state)) ||
+                !state)
+            {
+                surface->Release();
+                return;
+            }
+            state->Capture();
+            D3DVIEWPORT9 old_viewport{};
+            g_device->GetViewport(&old_viewport);
+            const bool began = SUCCEEDED(g_device->BeginScene());
+            g_device->SetVertexShader(nullptr);
+            g_device->SetPixelShader(nullptr);
+            const struct { D3DRENDERSTATETYPE name; DWORD value; } states[] = {
+                { D3DRS_LIGHTING, FALSE }, { D3DRS_FOGENABLE, FALSE },
+                { D3DRS_ALPHATESTENABLE, FALSE },
+                { D3DRS_ALPHABLENDENABLE, TRUE },
+                { D3DRS_SEPARATEALPHABLENDENABLE, FALSE },
+                { D3DRS_BLENDOP, D3DBLENDOP_ADD },
+                { D3DRS_SRCBLEND, D3DBLEND_SRCALPHA },
+                { D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA },
+                { D3DRS_CLIPPLANEENABLE, 0 }, { D3DRS_CLIPPING, TRUE },
+                { D3DRS_CULLMODE, D3DCULL_NONE },
+                { D3DRS_SRGBWRITEENABLE, FALSE },
+                { D3DRS_STENCILENABLE, FALSE },
+                { D3DRS_SCISSORTESTENABLE, FALSE },
+                { D3DRS_COLORWRITEENABLE, 0x07 },
+                { D3DRS_FILLMODE, D3DFILL_SOLID },
+                { D3DRS_SHADEMODE, D3DSHADE_GOURAUD },
+                { D3DRS_ZENABLE, FALSE }, { D3DRS_ZWRITEENABLE, FALSE } };
+            for (const auto& s : states)
+                g_device->SetRenderState(s.name, s.value);
+            const struct { D3DTEXTURESTAGESTATETYPE name; DWORD value; }
+                stage[] = {
+                { D3DTSS_COLOROP, D3DTOP_SELECTARG1 },
+                { D3DTSS_COLORARG1, D3DTA_TEXTURE },
+                { D3DTSS_ALPHAOP, D3DTOP_SELECTARG2 },
+                { D3DTSS_ALPHAARG2, D3DTA_DIFFUSE },
+                { D3DTSS_TEXCOORDINDEX, 0 },
+                { D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE } };
+            for (const auto& s : stage)
+                g_device->SetTextureStageState(0, s.name, s.value);
+            g_device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+            g_device->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+            const struct { D3DSAMPLERSTATETYPE name; DWORD value; }
+                sampler[] = {
+                { D3DSAMP_MINFILTER, D3DTEXF_LINEAR },
+                { D3DSAMP_MAGFILTER, D3DTEXF_LINEAR },
+                { D3DSAMP_MIPFILTER, D3DTEXF_NONE },
+                { D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP },
+                { D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP },
+                { D3DSAMP_SRGBTEXTURE, FALSE } };
+            for (const auto& s : sampler)
+                g_device->SetSamplerState(0, s.name, s.value);
+            g_device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+            bool blurred = true;
+            HRESULT hr = D3D_OK;
+            for (int e = 0; e < 2; ++e)
+            {
+                const RECT part = { LONG(eye_width * e), 0,
+                                    LONG(eye_width * (e + 1)),
+                                    LONG(desc.Height) };
+                g_device->SetTexture(0, nullptr);
+                if (corners[e] < 3 || !blur_eye(picture, part))
+                {
+                    blurred = blurred && corners[e] < 3;
+                    continue;
+                }
+                const D3DVIEWPORT9 viewport = { eye_width * e, 0, eye_width,
+                                                desc.Height, 0.0f, 1.0f };
+                g_device->SetViewport(&viewport);
+                g_device->SetTexture(0, g_blur[kBlurShown]);
+                const HRESULT drawn = g_device->DrawPrimitiveUP(
+                    D3DPT_TRIANGLELIST, corners[e] / 3, shape[e],
+                    sizeof(BlurVertex));
+                if (FAILED(drawn))
+                    hr = drawn;
+            }
+            g_device->SetTexture(0, nullptr);
+            if (began)
+                g_device->EndScene();
+            state->Apply();
+            state->Release();
+            g_device->SetViewport(&old_viewport);
+            surface->Release();
+            static bool reported = false;
+            if (!reported)
+            {
+                reported = true;
+                log("menu: scene blurred behind %d panels (%ux%u per eye, %s, "
+                    "0x%08lX)", count, eye_width, desc.Height,
+                    blurred ? "copied" : "NOT copied", hr);
+            }
+        }
 
         void draw_diorama(IDirect3DSurface9* target)
         {
@@ -3931,6 +4370,69 @@ namespace trlvr
             }
         }
 
+        // The ray at the game's own menus, and a dot where it lands.
+        void draw_menu_pointer(IDirect3DSurface9* back)
+        {
+            MenuPointer ray{};
+            const float fade = vr_input_menu_pointer_fade();
+            if (!g_device || fade <= 0.01f || overlay_open() ||
+                vr_submit_imgui_pointing() ||
+                !vr_menu_pointer(vr_input_menu_pointer_left(), &ray))
+                return;
+            D3DSURFACE_DESC desc{};
+            if (FAILED(back->GetDesc(&desc)) || desc.Width < 2 || !desc.Height)
+                return;
+            static DebugLineVertex lines[2 * (3 + 7) * 2];
+            unsigned used = 0;
+            const float eye_w = desc.Width * 0.5f;
+            const DWORD alpha = (DWORD)(fade * 255.0f + 0.5f) << 24;
+            const DWORD colour = alpha | (ray.hit ? 0xFFD890u : 0x806C48u);
+            const DWORD dot = alpha | 0xFFFFFFu;
+            for (int eye_index = 0; eye_index < 2; ++eye_index)
+            {
+                const Eye eye = eye_index ? EyeRight : EyeLeft;
+                float uv[2][2], end[2], depth = 0.0f;
+                if (!vr_project_tracking_point(eye, ray.from, &uv[0][0],
+                                               &uv[0][1], &depth) ||
+                    depth <= 0.05f ||
+                    !vr_project_tracking_point(eye, ray.to, &uv[1][0],
+                                               &uv[1][1], &depth) ||
+                    depth <= 0.05f)
+                    continue;
+                end[0] = uv[1][0];
+                end[1] = uv[1][1];
+                if (clip_eye_segment(uv[0], uv[1]))
+                    for (int offset = -1; offset <= 1; ++offset)
+                    {
+                        lines[used++] = { eye_w * (eye_index + uv[0][0]) +
+                                          offset, desc.Height * uv[0][1],
+                                          0.0f, 1.0f, colour };
+                        lines[used++] = { eye_w * (eye_index + uv[1][0]) +
+                                          offset, desc.Height * uv[1][1],
+                                          0.0f, 1.0f, colour };
+                    }
+                if (!ray.hit)
+                    continue;
+                for (int row = -3; row <= 3; ++row)
+                {
+                    const float half = sqrtf(12.5f - (float)(row * row));
+                    float a[2] = { end[0] - half / eye_w,
+                                   end[1] + (float)row / desc.Height };
+                    float b[2] = { end[0] + half / eye_w, a[1] };
+                    if (!clip_eye_segment(a, b))
+                        continue;
+                    lines[used++] = { eye_w * (eye_index + a[0]),
+                                      desc.Height * a[1], 0.0f, 1.0f,
+                                      dot };
+                    lines[used++] = { eye_w * (eye_index + b[0]),
+                                      desc.Height * b[1], 0.0f, 1.0f,
+                                      dot };
+                }
+            }
+            if (used)
+                draw_hand_lines(back, desc, lines, used, fade < 1.0f);
+        }
+
         void draw_gear_tuning_panel(IDirect3DSurface9* back)
         {
             if (!g_device || !stereo_same_frame_active() ||
@@ -4979,11 +5481,16 @@ namespace trlvr
             unsigned vertex_count = 0;
             std::vector<float> vertices;           // x y z nx ny nz u v
             std::vector<WORD> indices;
-            std::vector<unsigned char> pixels;     // B G R A
+            std::vector<unsigned char> pixels;     // B G R A, or DXT1
+            bool dxt1 = false;
             UINT texture_size = 0;
             IDirect3DTexture9* texture = nullptr;
         };
-        PouchMesh g_pouch_mesh[4];  // grenade, medipack, flare, base plate
+        PouchMesh g_pouch_mesh[5];  // grenade, medipack, flare, base plate,
+                                    // main menu platform
+        IDirect3DVertexBuffer9* g_platform_vb = nullptr;
+        IDirect3DIndexBuffer9* g_platform_ib = nullptr;
+        ULONGLONG g_platform_at = 0;    // last drawn
         IDirect3DVertexBuffer9* g_plate_vb = nullptr;
         IDirect3DIndexBuffer9* g_plate_ib = nullptr;
         IDirect3DTexture9* g_plate_mask = nullptr;
@@ -5000,8 +5507,31 @@ namespace trlvr
             float u, v;
         };
 
+        // The platform is big (a 2048 texture) and only seen on the main
+        // menu: everything goes when it is not, and is read again.
+        MenuPlatformKind g_platform_kind = MenuPlatformRuins;
+        const wchar_t* const kPlatformNames[MenuPlatformKinds] = {
+            L"menu_platform.travrmesh", L"menu_platform_rooftop.travrmesh",
+            L"menu_platform_jungle.travrmesh", L"menu_platform_snow.travrmesh",
+            L"menu_platform_temple.travrmesh" };
+
+        void platform_release()
+        {
+            if (g_platform_vb)
+                g_platform_vb->Release();
+            if (g_platform_ib)
+                g_platform_ib->Release();
+            g_platform_vb = nullptr;
+            g_platform_ib = nullptr;
+            if (g_pouch_mesh[4].texture)
+                g_pouch_mesh[4].texture->Release();
+            g_pouch_mesh[4] = PouchMesh{};
+            g_platform_at = 0;
+        }
+
         void pouch_meshes_release()
         {
+            platform_release();
             for (PouchMesh& mesh : g_pouch_mesh)
                 if (mesh.texture)
                 {
@@ -5042,9 +5572,10 @@ namespace trlvr
             if (!mesh.tried)
             {
                 mesh.tried = true;
-                static const wchar_t* const kNames[4] = {
+                const wchar_t* const kNames[5] = {
                     L"grenade.travrmesh", L"medipack.travrmesh",
-                    L"flare.travrmesh", L"round_table_base.travrmesh" };
+                    L"flare.travrmesh", L"round_table_base.travrmesh",
+                    kPlatformNames[g_platform_kind] };
                 wchar_t path[MAX_PATH];
                 swprintf(path, MAX_PATH, L"%ls\\trlvr_models\\%ls", exe_dir(),
                          kNames[item]);
@@ -5057,8 +5588,11 @@ namespace trlvr
                 }
                 char magic[4]{};
                 unsigned head[3]{};
+                // "TVM2" (tools\menu_platform_pack.py): the texture is DXT1
+                // blocks of every size instead of B G R A rows.
                 bool good = fread(magic, 1, 4, f) == 4 &&
-                    memcmp(magic, "TVM1", 4) == 0 &&
+                    (memcmp(magic, "TVM1", 4) == 0 ||
+                     memcmp(magic, "TVM2", 4) == 0) &&
                     fread(head, 4, 3, f) == 3 && head[0] && head[0] < 65536 &&
                     head[1] && head[1] % 3 == 0 && head[1] < 600000 &&
                     head[2] >= 4 && head[2] <= 4096 &&
@@ -5068,7 +5602,15 @@ namespace trlvr
                     mesh.vertex_count = head[0];
                     mesh.vertices.resize(size_t(head[0]) * 8);
                     mesh.indices.resize(head[1]);
-                    mesh.pixels.resize(size_t(head[2]) * head[2] * 4);
+                    mesh.dxt1 = magic[3] == '2';
+                    size_t bytes = size_t(head[2]) * head[2] * 4;
+                    if (mesh.dxt1)
+                    {
+                        bytes = 0;
+                        for (unsigned n = head[2]; n; n /= 2)
+                            bytes += size_t((n + 3) / 4) * ((n + 3) / 4) * 8;
+                    }
+                    mesh.pixels.resize(bytes);
                     mesh.texture_size = head[2];
                     good = fread(mesh.vertices.data(), 32, head[0], f) ==
                                head[0] &&
@@ -5101,7 +5643,8 @@ namespace trlvr
             {
                 const UINT n = mesh.texture_size;
                 if (FAILED(g_device->CreateTexture(n, n, 0,
-                        D3DUSAGE_AUTOGENMIPMAP, D3DFMT_A8R8G8B8,
+                        mesh.dxt1 ? 0 : D3DUSAGE_AUTOGENMIPMAP,
+                        mesh.dxt1 ? D3DFMT_DXT1 : D3DFMT_A8R8G8B8,
                         D3DPOOL_MANAGED, &mesh.texture, nullptr)) ||
                     !mesh.texture)
                 {
@@ -5112,6 +5655,28 @@ namespace trlvr
                     return false;
                 }
                 D3DLOCKED_RECT locked{};
+                if (mesh.dxt1)
+                {
+                    const unsigned char* from = mesh.pixels.data();
+                    UINT level = 0;
+                    for (UINT size = n; size; size /= 2, ++level)
+                    {
+                        const UINT rows = (size + 3) / 4;
+                        if (SUCCEEDED(mesh.texture->LockRect(level, &locked,
+                                                             nullptr, 0)))
+                        {
+                            for (UINT row = 0; row < rows; ++row)
+                                memcpy(static_cast<unsigned char*>(
+                                           locked.pBits) +
+                                           size_t(row) * locked.Pitch,
+                                       from + size_t(row) * rows * 8,
+                                       size_t(rows) * 8);
+                            mesh.texture->UnlockRect(level);
+                        }
+                        from += size_t(rows) * rows * 8;
+                    }
+                    return true;
+                }
                 if (SUCCEEDED(mesh.texture->LockRect(0, &locked, nullptr, 0)))
                 {
                     for (UINT row = 0; row < n; ++row)
@@ -5204,10 +5769,110 @@ namespace trlvr
             return g_plate_top_valid ? g_plate_top : nullptr;
         }
 
+        bool platform_ready(unsigned* vertex_count, unsigned* triangles)
+        {
+            // The title scene follows the last level played.
+            static char scene[17] = "?";
+            char now[17];
+            vr_menu_scene_name(now);
+            if (strcmp(now, scene) != 0)
+            {
+                memcpy(scene, now, sizeof(scene));
+                const MenuPlatformKind kind = menu_platform_for_scene(scene);
+                log("menu: title scene \"%s\" -> %ls", scene,
+                    kPlatformNames[kind]);
+                if (kind != g_platform_kind)
+                    platform_release();
+                g_platform_kind = kind;
+            }
+            if (!pouch_mesh_ready(4))
+            {
+                if (g_platform_kind == MenuPlatformRuins)
+                    return false;
+                log("menu: %ls missing or broken -- the ruins platform "
+                    "instead", kPlatformNames[g_platform_kind]);
+                platform_release();
+                g_platform_kind = MenuPlatformRuins;
+                if (!pouch_mesh_ready(4))
+                    return false;
+            }
+            PouchMesh& mesh = g_pouch_mesh[4];
+            if (!g_platform_vb || !g_platform_ib)
+            {
+                const UINT vbytes = mesh.vertex_count * sizeof(PlateVertex);
+                const UINT ibytes = (UINT)mesh.indices.size() * sizeof(WORD);
+                void* vdata = nullptr;
+                void* idata = nullptr;
+                if (FAILED(g_device->CreateVertexBuffer(vbytes,
+                        D3DUSAGE_WRITEONLY, 0, D3DPOOL_MANAGED,
+                        &g_platform_vb, nullptr)) || !g_platform_vb ||
+                    FAILED(g_device->CreateIndexBuffer(ibytes,
+                        D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED,
+                        &g_platform_ib, nullptr)) || !g_platform_ib ||
+                    FAILED(g_platform_vb->Lock(0, 0, &vdata, 0)) || !vdata)
+                {
+                    platform_release();
+                    g_pouch_mesh[4].tried = true;       // not again
+                    log("menu: could not make the platform's buffers");
+                    return false;
+                }
+                // Lit once: daylight from ahead, above and a little to the
+                // right of the open corner (model axes, Y down). Its cold
+                // grey tinted to the title scene's warm rock (user
+                // 2026-12-24), measured on a headset picture: floor 108,
+                // 103, 84 against rock 95, 84, 62.
+                // The others keep their own colours; the snow a little
+                // darker, so it does not glare.
+                static const float kTints[MenuPlatformKinds][3] = {
+                    { 0.88f, 0.815f, 0.74f }, { 1.0f, 1.0f, 1.0f },
+                    { 1.0f, 1.0f, 1.0f }, { 0.82f, 0.84f, 0.88f },
+                    // Bolivia Redux is a night scene (user 2026-12-24).
+                    { 0.42f, 0.44f, 0.54f } };
+                const float* const tint = kTints[g_platform_kind];
+                const float light[3] = { 0.20f, -0.80f, -0.56f };
+                PlateVertex* out = static_cast<PlateVertex*>(vdata);
+                for (unsigned i = 0; i < mesh.vertex_count; ++i)
+                {
+                    const float* v = &mesh.vertices[size_t(i) * 8];
+                    const float lit = 0.45f + 0.55f * fmaxf(0.0f,
+                        v[3] * light[0] + v[4] * light[1] + v[5] * light[2]);
+                    DWORD colour = 0xFFu;
+                    for (int k = 0; k < 3; ++k)
+                        colour = (colour << 8) |
+                            (DWORD)(fminf(1.0f, lit) * tint[k] * 255.0f);
+                    out[i] = { v[0], v[1], v[2], colour, v[6], v[7] };
+                }
+                g_platform_vb->Unlock();
+                if (FAILED(g_platform_ib->Lock(0, 0, &idata, 0)) || !idata)
+                {
+                    platform_release();
+                    g_pouch_mesh[4].tried = true;
+                    return false;
+                }
+                memcpy(idata, mesh.indices.data(), ibytes);
+                g_platform_ib->Unlock();
+                // The device has its own copies now.
+                std::vector<unsigned char>().swap(mesh.pixels);
+                std::vector<float>().swap(mesh.vertices);
+            }
+            *vertex_count = mesh.vertex_count;
+            *triangles = (unsigned)mesh.indices.size() / 3;
+            return true;
+        }
+
         void base_plate_bind()
         {
             g_device->SetStreamSource(0, g_plate_vb, 0, sizeof(PlateVertex));
             g_device->SetIndices(g_plate_ib);
+        }
+
+        void platform_bind()
+        {
+            g_device->SetStreamSource(0, g_platform_vb, 0,
+                                      sizeof(PlateVertex));
+            g_device->SetIndices(g_platform_ib);
+            g_device->SetTexture(0, g_pouch_mesh[4].texture);
+            g_platform_at = GetTickCount64();
         }
 
         bool base_plate_ready(unsigned* vertex_count, unsigned* triangles)
@@ -6309,6 +6974,7 @@ namespace trlvr
         imgui_release();
         sharpen_release();
         pouch_meshes_release();
+        blur_release();
         if (g_resolve)
         {
             g_resolve->Release();
@@ -6614,6 +7280,17 @@ namespace trlvr
         if (vr_diorama_active() && ui_drawing_interface() &&
             !ui_drawing_world_marker())
             draw_diorama(nullptr);
+        if (ui_drawing_interface() && vr_menu_platform_active())
+            draw_menu_platform();
+        if (vr_submit_wants_menu_blur())
+            draw_menu_blur();
+    }
+
+    bool vr_submit_wants_menu_blur()
+    {
+        return !g_blur_drawn && config().menu_blur && config().menu_style &&
+               ui_interface_world_locked() && stereo_same_frame_active() &&
+               ui_menu_backdrops(nullptr, 0) > 0;
     }
 
     bool vr_submit_imgui_pointing()
@@ -6686,6 +7363,13 @@ namespace trlvr
             draw_theatre_surround(back_buffer);
             g_theatre_drawn = false;
             g_diorama_drawn = false;
+            g_platform_drawn = false;
+            g_blur_drawn = false;
+            if (g_blur_at && GetTickCount64() - g_blur_at > 3000)
+                blur_release();
+            vr_menu_layout_frame();
+            if (g_platform_at && GetTickCount64() - g_platform_at > 3000)
+                platform_release();
             draw_holster_debug(back_buffer);
             draw_hand_tuning_debug(back_buffer);
             draw_handhold_debug(back_buffer);
@@ -6707,6 +7391,7 @@ namespace trlvr
             draw_rear_debug(back_buffer);
             draw_comfort_vignette(back_buffer, camera_comfort_vignette());
             draw_aim_crosshair(back_buffer);
+            draw_menu_pointer(back_buffer);
             // The settings overlay, over the game and the mod's own drawing.
             draw_settings_panel(back_buffer, 2);
             // Nothing flips the eye on this path, so anything that misses the

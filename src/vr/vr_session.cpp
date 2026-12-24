@@ -9,6 +9,9 @@
 #include "ui_space.h"
 #include "water_stereo.h"
 #include "hud_capture.h"
+#include "menu_panel.h"
+#include "gyro_pad.h"
+#include "vr_input.h"
 
 #include <windows.h>
 #include <cstring>
@@ -1227,6 +1230,475 @@ namespace trlvr
         return true;
     }
 
+    // The game's menu layer as a panel in the room. Placed from the head
+    // when a menu opens (and after a recentre), level, along the direction
+    // the menu is anchored to; the pointer uses the same panel.
+    struct GameMenuPanel
+    {
+        bool placed = false;
+        bool pause = false;
+        unsigned recentre = 0;
+        float distance = 0.0f;
+        ULONGLONG drawn_at = 0;
+        float head[3]{};
+        MenuPanelPose pose{};
+        float half_w = 0.0f, half_h = 0.0f;     // the game's full picture
+        float cursor_half_w = 0.0f;             // the same, widened to 4:3
+        float turn = 0.0f;                      // degrees to the left
+        float forward[2]{};                     // x, z before that turn
+    };
+    static GameMenuPanel g_menu_panel;
+
+    // `relative`: anchor to head rotation, engine axes, row vectors.
+    static bool game_menu_panel_update(const Mat4& relative,
+                                       const EyeInfo& centre, float scale,
+                                       float widen, bool pause, float distance,
+                                       float turn)
+    {
+        GameMenuPanel& p = g_menu_panel;
+        const TrackedPose& hmd = g_tracked_poses[kPoseHmd];
+        if (!g_pose_valid || !hmd.bPoseIsValid || distance <= 0.0f)
+            return false;
+        const Mat34& hm = hmd.mDeviceToAbsoluteTracking;
+        const ULONGLONG now = GetTickCount64();
+        const float head[3] = { hm.m[0][3], hm.m[1][3], hm.m[2][3] };
+        float moved = 0.0f;
+        for (int k = 0; k < 3; ++k)
+            moved += (head[k] - p.head[k]) * (head[k] - p.head[k]);
+        // 0.75 m: the headset was put on (or its wearer sat down) after the
+        // menu was placed.
+        if (!p.placed || p.pause != pause || p.distance != distance ||
+            p.turn != turn ||
+            p.recentre != g_recenter_generation || now - p.drawn_at > 500 ||
+            moved > 0.75f * 0.75f)
+        {
+            // The anchor's axes in the head's frame are the rows of
+            // `relative` (x right, y down, z forward); then to tracking.
+            float axis[3][3];
+            for (int row = 0; row < 3; ++row)
+            {
+                const float local[3] = { relative.m[row][0],
+                                         -relative.m[row][1],
+                                         -relative.m[row][2] };
+                for (int k = 0; k < 3; ++k)
+                    axis[row][k] = hm.m[k][0] * local[0] +
+                                   hm.m[k][1] * local[1] +
+                                   hm.m[k][2] * local[2];
+            }
+            p.forward[0] = axis[2][0];
+            p.forward[1] = axis[2][2];
+            const float c = cosf(turn * 0.01745329252f);
+            const float s = sinf(turn * 0.01745329252f);
+            for (int k = 0; k < 3; ++k)
+            {
+                const float r = axis[0][k], f = axis[2][k];
+                axis[0][k] = c * r + s * f;
+                axis[2][k] = c * f - s * r;
+            }
+            p.turn = turn;
+            for (int k = 0; k < 3; ++k)
+            {
+                p.pose.right[k] = axis[0][k];
+                p.pose.up[k] = -axis[1][k];
+                p.pose.centre[k] = head[k] + distance *
+                    (axis[2][k] +
+                     0.5f * (centre.tan_left + centre.tan_right) * axis[0][k] -
+                     0.5f * (centre.tan_top + centre.tan_bottom) * axis[1][k]);
+                p.head[k] = head[k];
+            }
+            p.placed = true;
+            p.pause = pause;
+            p.distance = distance;
+            p.recentre = g_recenter_generation;
+            static unsigned reports = 0;
+            if (reports++ < 20)
+                log("menu: %s panel placed %.2f m away at (%.2f, %.2f, %.2f), "
+                    "head (%.2f, %.2f, %.2f)", pause ? "pause" : "main",
+                    distance, p.pose.centre[0], p.pose.centre[1],
+                    p.pose.centre[2], head[0], head[1], head[2]);
+        }
+        p.half_w = 0.5f * (centre.tan_right - centre.tan_left) * distance *
+                   scale;
+        p.half_h = 0.5f * (centre.tan_bottom - centre.tan_top) * distance *
+                   scale;
+        p.cursor_half_w = p.half_w * widen;
+        p.drawn_at = now;
+        return true;
+    }
+
+    static MenuEyePose menu_eye_pose(Eye eye)
+    {
+        const Mat34& hm =
+            g_tracked_poses[kPoseHmd].mDeviceToAbsoluteTracking;
+        Mat34 eh{};
+        if (eye == EyeCenter)
+            eh.m[0][0] = eh.m[1][1] = eh.m[2][2] = 1.0f;
+        else
+            eh = eye_to_head_matrix(eye);
+        MenuEyePose e{};
+        for (int r = 0; r < 3; ++r)
+        {
+            e.pos[r] = hm.m[r][3];
+            for (int k = 0; k < 3; ++k)
+            {
+                e.pos[r] += hm.m[r][k] * eh.m[k][3];
+                for (int c = 0; c < 3; ++c)
+                    e.rot[r * 3 + c] += hm.m[r][k] * eh.m[k][c];
+            }
+        }
+        return e;
+    }
+
+    // Flat menu clip coordinates to this eye's, through the placed panel.
+    static Mat4 game_menu_panel_matrix(Eye eye, const EyeInfo& target)
+    {
+        return menu_panel_clip(g_menu_panel.pose, g_menu_panel.half_w,
+                               g_menu_panel.half_h, menu_eye_pose(eye), target.tan_left,
+                               target.tan_right, target.tan_top,
+                               target.tan_bottom, 0.05f, 1000.0f);
+    }
+
+    static bool main_menu_up()
+    {
+        const GameMenuPanel& p = g_menu_panel;
+        return g_ready && g_pose_valid && p.placed && !p.pause && GetTickCount64() - p.drawn_at < 250 &&
+               ui_root_screen_id() == 1001 && !movie_playing();
+    }
+
+    float vr_menu_panel_aspect()
+    {
+        const GameMenuPanel& p = g_menu_panel;
+        const float a = p.placed && p.half_h > 0.0f
+                            ? p.cursor_half_w / p.half_h : 0.0f;
+        return a > 0.5f && a < 4.0f ? a : 16.0f / 9.0f;
+    }
+
+    bool vr_menu_panel_clip(Eye eye, float out[4][4])
+    {
+        const GameMenuPanel& p = g_menu_panel;
+        if (!out || eye == EyeCenter || !g_ready || !g_pose_valid ||
+            !p.placed || config().menu_distance <= 0.0f ||
+            GetTickCount64() - p.drawn_at > 250)
+            return false;
+        const EyeInfo& in = vr_eye(eye);
+        if (in.tan_right - in.tan_left < 1.0e-4f ||
+            in.tan_bottom - in.tan_top < 1.0e-4f)
+            return false;
+        Mat4 place = Mat4::identity();
+        place.m[2][2] = 0.0f;
+        for (int k = 0; k < 3; ++k)
+        {
+            place.m[0][k] = 2.0f * p.cursor_half_w * p.pose.right[k];
+            place.m[1][k] = -2.0f * p.half_h * p.pose.up[k];
+            place.m[3][k] = p.pose.centre[k] -
+                            p.cursor_half_w * p.pose.right[k] +
+                            p.half_h * p.pose.up[k];
+        }
+        const Mat4 m = place * menu_eye_clip(menu_eye_pose(eye), in.tan_left,
+            in.tan_right, in.tan_top, in.tan_bottom, 0.05f, 1000.0f);
+        memcpy(out, m.m, sizeof(m.m));
+        return true;
+    }
+
+    bool vr_menu_platform_active()
+    {
+        return config().menu_platform && main_menu_up();
+    }
+
+    // The title scene's own table entry (TitleUnit, *0x01113160), read by
+    // the game every frame: the camera's place and heading (radians),
+    // Lara's place, heading and tilt (degrees), both from the scene's
+    // origin. The game leans her (x -5, y 25) to look right through its
+    // own downward camera; the headset sees that as a crooked Lara.
+    struct TitlePlaces
+    {
+        unsigned char* unit;
+        float origin[3];
+        float camera[3];
+        float camera_yaw;
+        float lara[3];
+        float lara_yaw;
+        float lara_tilt[2];
+    };
+
+    bool vr_menu_scene_name(char out[17])
+    {
+        out[0] = out[16] = 0;
+        __try
+        {
+            const char* unit = *reinterpret_cast<const char* const*>(0x01113160);
+            if (!unit)
+                return false;
+            memcpy(out, unit + 0xC, 16);
+        }
+        __except(EXCEPTION_EXECUTE_HANDLER)
+        {
+            out[0] = 0;
+        }
+        return out[0] != 0;
+    }
+
+    static bool title_places_read(TitlePlaces* t)
+    {
+        __try
+        {
+            unsigned char* unit =
+                *reinterpret_cast<unsigned char* const*>(0x01113160);
+            const unsigned char* stream =
+                *reinterpret_cast<unsigned char* const*>(0x0111315C);
+            if (!unit || !stream ||
+                !*reinterpret_cast<void* const*>(0x01113154))
+                return false;
+            const unsigned char* level =
+                *reinterpret_cast<unsigned char* const*>(stream + 8);
+            if (!level)
+                return false;
+            t->unit = unit;
+            memcpy(t->origin, level + 0x110, 12);
+            memcpy(&t->camera[0], unit + 4, 8);
+            memcpy(&t->camera[2], unit, 4);
+            memcpy(&t->camera_yaw, unit + 0x5C, 4);
+            memcpy(t->lara, unit + 0x3C, 12);
+            memcpy(&t->lara_yaw, unit + 0x48, 4);
+            memcpy(t->lara_tilt, unit + 0x4C, 8);
+            return true;
+        }
+        __except(EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    static bool title_places_write(const TitlePlaces& t)
+    {
+        __try
+        {
+            memcpy(t.unit + 0x5C, &t.camera_yaw, 4);
+            memcpy(t.unit + 0x3C, t.lara, 12);
+            memcpy(t.unit + 0x48, &t.lara_yaw, 4);
+            memcpy(t.unit + 0x4C, t.lara_tilt, 8);
+            return true;
+        }
+        __except(EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    // Tracking space (metres) to the game's world, through the head.
+    static bool tracking_to_world(const float point[3], float out[3])
+    {
+        const float s = tune_world_scale() * tune_move_scale();
+        Mat4 v_inv{};
+        if (!(s > 0.0f) || !main_camera_wc_inverse(&v_inv))
+            return false;
+        const Mat34& hm = g_tracked_poses[kPoseHmd].mDeviceToAbsoluteTracking;
+        float local[3]{};
+        for (int a = 0; a < 3; ++a)
+            for (int k = 0; k < 3; ++k)
+                local[a] += hm.m[k][a] * (point[k] - hm.m[k][3]);
+        const float q[3] = { local[0] * s, -local[1] * s, -local[2] * s };
+        for (int k = 0; k < 3; ++k)
+        {
+            out[k] = q[0] * v_inv.m[0][k] + q[1] * v_inv.m[1][k] +
+                     q[2] * v_inv.m[2][k] + v_inv.m[3][k];
+            if (!std::isfinite(out[k]))
+                return false;
+        }
+        return true;
+    }
+
+    void vr_menu_layout_frame()
+    {
+        static TitlePlaces original{}, written{};
+        static bool latched = false;
+        static float settings[6]{};
+        static int off = 0;
+        TitlePlaces now{};
+        if (!main_menu_up() || !title_places_read(&now))
+            return;
+        // Not what was written last: a freshly loaded title scene.
+        if (now.unit != written.unit ||
+            memcmp(now.lara, written.lara, sizeof(now.lara)) != 0 ||
+            memcmp(now.lara_tilt, written.lara_tilt,
+                   sizeof(now.lara_tilt)) != 0 ||
+            now.lara_yaw != written.lara_yaw ||
+            now.camera_yaw != written.camera_yaw)
+        {
+            original = now;
+            written = now;
+            latched = false;
+        }
+        const Config& c = config();
+        if (!c.menu_layout)
+        {
+            if (latched && title_places_write(original))
+                written = original;
+            latched = false;
+            return;
+        }
+        const GameMenuPanel& p = g_menu_panel;
+        const float a = c.menu_lara_side * 0.01745329252f;
+        const float along = cosf(a) * c.menu_lara_distance;
+        const float side = sinf(a) * c.menu_lara_distance;
+        const float spot[3] = {
+            p.head[0] + along * p.forward[0] - side * p.forward[1],
+            p.head[1] - c.menu_platform_height + c.menu_lara_up,
+            p.head[2] + along * p.forward[1] + side * p.forward[0] };
+        float lara[3], head[3];
+        if (!tracking_to_world(spot, lara) || !tracking_to_world(p.head, head))
+            return;
+        // Turned as much as the direction to her, so she keeps the side she
+        // shows the camera.
+        const float before = atan2f(original.lara[1] - original.camera[1],
+                                    original.lara[0] - original.camera[0]);
+        const float after = atan2f(lara[1] - head[1], lara[0] - head[0]);
+        TitlePlaces want = original;
+        want.lara_yaw = original.lara_yaw + c.menu_lara_turn +
+                        wrap_pi(after - before) * 57.2957795f;
+        want.lara_tilt[0] = want.lara_tilt[1] = 0.0f;
+        want.camera_yaw = original.camera_yaw +
+                          c.menu_scene_turn * 0.01745329252f;
+        const float s = tune_world_scale() * tune_move_scale();
+        float moved = 0.0f;
+        for (int k = 0; k < 3; ++k)
+        {
+            want.lara[k] = lara[k] - now.origin[k];
+            moved += (want.lara[k] - written.lara[k]) *
+                     (want.lara[k] - written.lara[k]);
+        }
+        // She stays put in the scene; placed again only when a setting
+        // changes or the room and the scene have really shifted (a new
+        // menu, a recentre), not for the head tracking's small errors.
+        const float set[6] = { c.menu_lara_distance, c.menu_lara_side,
+                               c.menu_lara_turn, c.menu_lara_up,
+                               c.menu_scene_turn, c.menu_platform_height };
+        const bool changed = memcmp(set, settings, sizeof(set)) != 0;
+        off = sqrtf(moved) > 0.03f * s ||
+              fabsf(want.lara_yaw - written.lara_yaw) > 1.5f ? off + 1 : 0;
+        if (latched && !changed && off < 5)
+            return;
+        memcpy(settings, set, sizeof(set));
+        off = 0;
+        if (!title_places_write(want))
+            return;
+        written = want;
+        latched = true;
+        static unsigned reports = 0;
+        if (reports++ < 6)
+            log("menu: title Lara moved from (%.0f, %.0f, %.0f) yaw %.1f to "
+                "(%.0f, %.0f, %.0f) yaw %.1f, tilt (%.1f, %.1f) -> upright; "
+                "camera (%.0f, %.0f, %.0f) yaw %.1f -> %.1f",
+                original.lara[0], original.lara[1],
+                original.lara[2], original.lara_yaw, want.lara[0],
+                want.lara[1], want.lara[2], want.lara_yaw,
+                original.lara_tilt[0], original.lara_tilt[1],
+                original.camera[0], original.camera[1], original.camera[2],
+                original.camera_yaw * 57.2957795f,
+                want.camera_yaw * 57.2957795f);
+    }
+
+    // Where the game puts Lara on the title screen, from the head: for
+    // placing her on the platform later.
+    static void menu_platform_log_lara(float scale)
+    {
+        float lara[3];
+        __try
+        {
+            const unsigned char* who =
+                *reinterpret_cast<unsigned char* const*>(0x01113154);
+            if (!who)
+                return;
+            memcpy(lara, who + 0x10, sizeof(lara));
+        }
+        __except(EXCEPTION_EXECUTE_HANDLER)
+        {
+            return;
+        }
+        Mat4 v{}, v_inv{};
+        if (!main_camera_wc(&v.m[0][0]) || !main_camera_wc_inverse(&v_inv))
+            return;
+        float seen[3];
+        for (int k = 0; k < 3; ++k)
+            seen[k] = (lara[0] * v.m[0][k] + lara[1] * v.m[1][k] +
+                       lara[2] * v.m[2][k] + v.m[3][k]) / scale;
+        const float d[3] = { lara[0] - v_inv.m[3][0], lara[1] - v_inv.m[3][1],
+                             lara[2] - v_inv.m[3][2] };
+        log("menu: title Lara at (%.0f, %.0f, %.0f), %.2f m from the head and "
+            "%+.2f m above it; seen %.2f m right, %.2f m down, %.2f m ahead",
+            lara[0], lara[1], lara[2], sqrtf(d[0] * d[0] + d[1] * d[1]) /
+            scale, d[2] / scale, seen[0], seen[1], seen[2]);
+    }
+
+    bool vr_menu_platform_clip(Eye eye, float out[4][4])
+    {
+        if (!out || eye == EyeCenter || !vr_menu_platform_active())
+            return false;
+        const GameMenuPanel& p = g_menu_panel;
+        const float floor[3] = { p.head[0],
+                                 p.head[1] - config().menu_platform_height,
+                                 p.head[2] };
+        // The model's open corner (its bearing 135) toward the menu, the
+        // walls beside and behind the player.
+        Mat4 place{};
+        if (!menu_platform_place(floor, p.forward[0], p.forward[1],
+                                 135.0f - config().menu_platform_turn,
+                                 config().menu_platform_size, &place))
+            return false;
+        float near_z = 0.05f, far_z = 1000.0f;
+        float scene_near = 0.0f, scene_far = 0.0f, scale = 0.0f;
+        const bool scene = vr_scene_depth_range(&scene_near, &scene_far,
+                                                &scale) &&
+            scale > 0.0f && scene_near > 0.0f && scene_far > scene_near;
+        if (scene)
+        {
+            near_z = scene_near / scale;
+            far_z = scene_far / scale;
+        }
+        const EyeInfo& in = vr_eye(eye);
+        if (in.tan_right - in.tan_left < 1.0e-4f ||
+            in.tan_bottom - in.tan_top < 1.0e-4f)
+            return false;
+        const Mat4 m = place * menu_eye_clip(menu_eye_pose(eye), in.tan_left,
+            in.tan_right, in.tan_top, in.tan_bottom, near_z, far_z);
+        memcpy(out, m.m, sizeof(m.m));
+        static bool reported = false;
+        if (!reported)
+        {
+            reported = true;
+            log("menu: platform %.1f m across, floor %.2f m below the head at "
+                "(%.2f, %.2f, %.2f); depth %.3f..%.0f m (%s)",
+                config().menu_platform_size, config().menu_platform_height,
+                floor[0], floor[1], floor[2], near_z, far_z,
+                scene ? "the scene's" : "its own");
+            if (scene)
+                menu_platform_log_lara(scale);
+        }
+        return true;
+    }
+
+    bool vr_menu_pointer(bool left, MenuPointer* out)
+    {
+        const GameMenuPanel& p = g_menu_panel;
+        if (!out || !config().menu_pointer || !p.placed ||
+            GetTickCount64() - p.drawn_at > 250 || !ui_menu_active() ||
+            ui_loading_screen_active())
+            return false;
+        float rot[9];
+        if (!vr_pointer_tracking_pose(left, out->from, rot))
+            return false;
+        const float d[3] = { -rot[2], -rot[5], -rot[8] };
+        out->u = out->v = 0.0f;
+        out->hit = menu_panel_ray(p.pose, p.cursor_half_w, p.half_h,
+                                  out->from, d, &out->u, &out->v, out->to) &&
+                   out->u >= 0.0f && out->u <= 1.0f &&
+                   out->v >= 0.0f && out->v <= 1.0f;
+        if (!out->hit)
+            for (int k = 0; k < 3; ++k)
+                out->to[k] = out->from[k] + d[k] * 0.6f;
+        return true;
+    }
+
     bool vr_substitute_c0_for_eye(const float* in, float* out, Eye eye)
     {
         g_world_draw.valid = false;
@@ -1400,6 +1872,7 @@ namespace trlvr
                     // 2026-11-10: menus over the movie backdrop looked
                     // squashed at 4:3).
                     Mat4 source = projection_from_game(ui_gp);
+                    float widened = 1.0f;
                     // Loading screens and menus are the same 4:3 2D layer
                     // stretched over the same near-square back buffer, but
                     // only the Bink handle used to trigger this, so menus
@@ -1414,7 +1887,8 @@ namespace trlvr
                         if (box_aspect > 0.2f && box_aspect < 5.0f)
                         {
                             Mat4 widen = Mat4::identity();
-                            widen.m[0][0] = (4.0f / 3.0f) / box_aspect;
+                            widened = (4.0f / 3.0f) / box_aspect;
+                            widen.m[0][0] = widened;
                             source = source * widen;
                             static bool reported = false;
                             if (!reported)
@@ -1426,8 +1900,24 @@ namespace trlvr
                             }
                         }
                     }
-                    ui = reproject_ndc_to_world_locked(
-                        source, reference, menu_projection, relative, scale);
+                    // The main and pause menus are a panel at a real
+                    // distance (user 2026-12-24). Movies, loading screens
+                    // and Mission Prep (pinned to its flat backdrop) keep
+                    // the rays without depth; a far panel stands in for
+                    // those so the pointer works on Mission Prep too.
+                    const bool panel = !movie && config().menu_distance > 0.0f;
+                    const bool placed = game_menu_panel_update(
+                        relative, centre, scale, widened, pause,
+                        panel ? config().menu_distance : 20.0f,
+                        panel && !pause && config().menu_layout &&
+                            ui_root_screen_id() == 1001
+                            ? config().menu_turn : 0.0f);
+                    if (panel && placed)
+                        ui = source * game_menu_panel_matrix(eye, target);
+                    else
+                        ui = reproject_ndc_to_world_locked(
+                            source, reference, menu_projection, relative,
+                            scale);
                 }
                 else
                 {
@@ -4709,6 +5199,48 @@ namespace trlvr
     bool vr_controller_head_pose(bool left, Mat4* controller_to_head)
     {
         return controller_head_pose_impl(left, true, controller_to_head);
+    }
+
+    bool vr_gyro_aim_head_pose(Mat4* aim_to_head)
+    {
+        static ULONGLONG last = 0;
+        static float yaw = 0.0f, pitch = 0.0f;
+        if (!aim_to_head || !config().gyro_aim || !g_ready || !g_pose_valid ||
+            !vr_input_gyro_pad_in_use())
+            return false;
+        PadReport pad;
+        if (!gyro_pad_state(&pad) || !pad.motion)
+            return false;
+        const Mat34& hm = g_tracked_poses[kPoseHmd].mDeviceToAbsoluteTracking;
+        const float head[3] = { -hm.m[0][2], -hm.m[1][2], -hm.m[2][2] };
+        float turn = 0.0f, nod = 0.0f;
+        gyro_pad_take_motion(&turn, &nod);
+        const ULONGLONG now = GetTickCount64();
+        const bool start = now - last > 200;
+        last = now;
+        if (start || pad.touch_click)
+            aim_from_forward(head, &yaw, &pitch);
+        else
+        {
+            yaw += turn * config().gyro_sensitivity;
+            pitch += nod * config().gyro_sensitivity;
+            aim_limit(head, config().gyro_limit_degrees * 0.0174532925f, &yaw,
+                      &pitch);
+        }
+        static bool reported = false;
+        if (!reported)
+        {
+            reported = true;
+            GyroFusion f;
+            gyro_pad_fusion(&f);
+            log("gyro: aiming with the pad (rests seen %u, drift %.2f %.2f "
+                "%.2f degrees/s)", f.rests, f.drift[0], f.drift[1],
+                f.drift[2]);
+        }
+        const float position[3] = { hm.m[0][3], hm.m[1][3], hm.m[2][3] };
+        Mat34 pose{};
+        aim_pose(yaw, pitch, position, &pose.m[0][0]);
+        return tracking_pose_to_head(pose, aim_to_head);
     }
 
     bool vr_pointer_head_pose(bool left, Mat4* pointer_to_head)

@@ -263,6 +263,23 @@ namespace trlvr
             { L"vr", L"ui_passthrough", L"1" },
             { L"vr", L"menu_world_locked", L"1" },
             { L"vr", L"pause_world_locked", L"1" },
+            { L"vr", L"menu_distance", L"2" },
+            { L"vr", L"menu_pointer", L"1" },
+            { L"vr", L"menu_platform", L"1" },
+            { L"vr", L"menu_platform_size", L"9.7" },
+            { L"vr", L"menu_platform_height", L"1.51" },
+            { L"vr", L"menu_platform_turn", L"-16" },
+            { L"vr", L"menu_platform_scenery", L"0" },
+            { L"vr", L"menu_layout", L"1" },
+            { L"vr", L"menu_style", L"1" },
+            { L"vr", L"menu_opacity", L"0.75" },
+            { L"vr", L"menu_blur", L"1" },
+            { L"vr", L"menu_turn", L"8" },
+            { L"vr", L"menu_lara_distance", L"2.2" },
+            { L"vr", L"menu_lara_side", L"30" },
+            { L"vr", L"menu_lara_turn", L"0" },
+            { L"vr", L"menu_lara_up", L"0" },
+            { L"vr", L"menu_scene_turn", L"0" },
             { L"vr", L"hide_gameplay_hud", L"0" },
             { L"vr", L"tp_scale_control", L"sliders" },
             { L"vr", L"ui_scale", L"0.6" },
@@ -300,6 +317,9 @@ namespace trlvr
             { L"controls", L"two_handed_radius", L"0.15" },
             { L"controls", L"two_handed_release_radius", L"0.22" },
             { L"controls", L"controller_aim", L"1" },
+            { L"controls", L"gyro_aim", L"0" },
+            { L"controls", L"gyro_sensitivity", L"1.0" },
+            { L"controls", L"gyro_limit_degrees", L"40" },
             { L"controls", L"vr_crosshair", L"1" },
             { L"vr", L"view_prescale_fix", L"1" },
             { L"controls", L"look_speed", L"900" },
@@ -856,6 +876,35 @@ namespace trlvr
             L"; 1 = the pause menu stays level in the room where you were looking\r\n"
             L"; when it opened; 0 = it follows the headset (head-locked).\r\n"
             L"pause_world_locked = 1\r\n"
+            L"; The main and pause menus are a panel this many metres away (0.5 to\r\n"
+            L"; 10). 0 = the old way, with no depth.\r\n"
+            L"menu_distance = 2\r\n"
+            L"; 1 = point at the menus with a controller, the trigger clicks.\r\n"
+            L"menu_pointer = 1\r\n"
+            L"; 1 = stand on a platform on the main menu (it suits the level): metres\r\n"
+            L"; across, its floor's distance below your head, turned (degrees).\r\n"
+            L"; scenery = 1 lets the title scene cover it.\r\n"
+            L"menu_platform = 1\r\n"
+            L"menu_platform_size = 9.7\r\n"
+            L"menu_platform_height = 1.51\r\n"
+            L"menu_platform_turn = -16\r\n"
+            L"menu_platform_scenery = 0\r\n"
+            L"; 1 = the main menu laid out for VR: the menu turned left (degrees),\r\n"
+            L"; Lara on the platform (metres away, degrees to the right, turned on\r\n"
+            L"; the spot, metres up), the scenery turned. 0 = as on a monitor.\r\n"
+            L"menu_layout = 1\r\n"
+            L"menu_turn = 8\r\n"
+            L"menu_lara_distance = 2.2\r\n"
+            L"menu_lara_side = 30\r\n"
+            L"menu_lara_turn = 0\r\n"
+            L"menu_lara_up = 0\r\n"
+            L"menu_scene_turn = 0\r\n"
+            L"; 1 = the main and pause menus in a dark panel with a bronze frame and\r\n"
+            L"; a gold highlight. 0 = the game's own look.\r\n"
+            L"menu_style = 1\r\n"
+            L"; How dark those panels are (0.2 to 1); 1 = blur what is behind them.\r\n"
+            L"menu_opacity = 0.75\r\n"
+            L"menu_blur = 1\r\n"
             L"; 1 = hide the gameplay HUD completely (world markers stay).\r\n"
             L"hide_gameplay_hud = 0\r\n"
             L"; Third-person scale and zoom: stick (right thumbstick only), sliders\r\n"
@@ -994,6 +1043,14 @@ namespace trlvr
             L"two_handed_release_radius = 0.22\r\n"
             L"; First person: aim weapons with the right controller, not the headset.\r\n"
             L"controller_aim = 1\r\n"
+            L"; 1 = aim the guns by turning a PlayStation pad (DualShock 4 or\r\n"
+            L"; DualSense), apart from where you look. Connect it before the\r\n"
+            L"; game starts; the game then sees it as an Xbox pad. The touchpad\r\n"
+            L"; click brings the aim back to the middle of the view.\r\n"
+            L"gyro_aim = 0\r\n"
+            L"gyro_sensitivity = 1.0\r\n"
+            L"; How far (degrees) the aim may leave the middle of the view.\r\n"
+            L"gyro_limit_degrees = 40\r\n"
             L"; First person: 3D crosshair at the impact point replaces the game's reticles.\r\n"
             L"vr_crosshair = 1\r\n"
             L"look_speed = 900\r\n"
@@ -1855,6 +1912,46 @@ namespace trlvr
         g_config.menu_world_locked = read_bool(L"vr", L"menu_world_locked", true, path);
         g_config.pause_world_locked =
             read_bool(L"vr", L"pause_world_locked", true, path);
+        value = read_float(L"vr", L"menu_distance", L"2", path);
+        g_config.menu_distance = value <= 0.0f ? 0.0f
+            : value < 0.5f ? 0.5f : value > 10.0f ? 10.0f
+            : value == value ? value : 2.0f;
+        g_config.menu_pointer = read_bool(L"vr", L"menu_pointer", true, path);
+        g_config.menu_platform =
+            read_bool(L"vr", L"menu_platform", true, path);
+        value = read_float(L"vr", L"menu_platform_size", L"9.7", path);
+        g_config.menu_platform_size =
+            value >= 2.0f && value <= 20.0f ? value : 9.7f;
+        value = read_float(L"vr", L"menu_platform_height", L"1.51", path);
+        g_config.menu_platform_height =
+            value >= 0.3f && value <= 3.0f ? value : 1.51f;
+        value = read_float(L"vr", L"menu_platform_turn", L"-16", path);
+        g_config.menu_platform_turn =
+            value >= -180.0f && value <= 180.0f ? value : -16.0f;
+        g_config.menu_platform_scenery =
+            read_bool(L"vr", L"menu_platform_scenery", false, path);
+        g_config.menu_layout = read_bool(L"vr", L"menu_layout", true, path);
+        g_config.menu_style = read_bool(L"vr", L"menu_style", true, path);
+        g_config.menu_blur = read_bool(L"vr", L"menu_blur", true, path);
+        value = read_float(L"vr", L"menu_opacity", L"0.75", path);
+        g_config.menu_opacity =
+            value >= 0.2f && value <= 1.0f ? value : 0.75f;
+        value = read_float(L"vr", L"menu_turn", L"8", path);
+        g_config.menu_turn = value >= -60.0f && value <= 60.0f ? value : 8.0f;
+        value = read_float(L"vr", L"menu_lara_distance", L"2.2", path);
+        g_config.menu_lara_distance =
+            value >= 0.5f && value <= 10.0f ? value : 2.2f;
+        value = read_float(L"vr", L"menu_lara_side", L"30", path);
+        g_config.menu_lara_side =
+            value >= -180.0f && value <= 180.0f ? value : 30.0f;
+        value = read_float(L"vr", L"menu_lara_turn", L"0", path);
+        g_config.menu_lara_turn =
+            value >= -180.0f && value <= 180.0f ? value : 0.0f;
+        value = read_float(L"vr", L"menu_lara_up", L"0", path);
+        g_config.menu_lara_up = value >= -1.5f && value <= 1.5f ? value : 0.0f;
+        value = read_float(L"vr", L"menu_scene_turn", L"0", path);
+        g_config.menu_scene_turn =
+            value >= -180.0f && value <= 180.0f ? value : 0.0f;
         g_config.hide_gameplay_hud =
             read_bool(L"vr", L"hide_gameplay_hud", false, path);
         {
@@ -2032,6 +2129,13 @@ namespace trlvr
                     g_config.two_handed_radius + 0.03f;
         }
         g_config.look_vertical = read_bool(L"controls", L"look_vertical", true, path);
+        g_config.gyro_aim = read_bool(L"controls", L"gyro_aim", false, path);
+        value = read_float(L"controls", L"gyro_sensitivity", L"1.0", path);
+        g_config.gyro_sensitivity =
+            value >= 0.2f && value <= 5.0f ? value : 1.0f;
+        value = read_float(L"controls", L"gyro_limit_degrees", L"40", path);
+        g_config.gyro_limit_degrees =
+            value >= 10.0f && value <= 80.0f ? value : 40.0f;
         g_config.controller_aim =
             read_bool(L"controls", L"controller_aim", true, path);
         g_config.vr_crosshair =
