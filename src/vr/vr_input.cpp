@@ -41,6 +41,7 @@
 // on every change, because if HUD elements turn out to live on the same stack
 // the menu set would be live during play -- and the log would say so at once.
 #include "vr_input.h"
+#include "vr_backend.h"
 #include "lang.h"
 #include "../proxy/window.h"
 #include "../proxy/overlay.h"
@@ -822,6 +823,83 @@ namespace trlvr
         const uintptr_t kPlayerInvEnterIndicatorMode = 0x005AC310;
         const uintptr_t kPlayerInvEndCombatMode = 0x005AC4B0;
         const uintptr_t kPlayerCombatAllowed = 0x005A52D0;
+
+        // [controls] weapon_draw = hold (first person, gestures off): the
+        // guns are out only while the lock-on button is down or she fires.
+        // The game's own hold mode (targeting mode 3) picks targets another
+        // way and is a saved game option, so its timed mode (0) stays and is
+        // ended early here, with the button and fire bits that mode 3 reads
+        // (0x005B1AB7..0x005B1B3E). Any other mode is left alone.
+        void hold_weapon_draw_update(bool wanted)
+        {
+            static bool refused = false;
+            static bool ended = false;
+            if (!wanted || refused)
+                return;
+            __try
+            {
+                unsigned char* player =
+                    *reinterpret_cast<unsigned char**>(0x0111713C);
+                const unsigned char* machine =
+                    *reinterpret_cast<unsigned char* const*>(0x01117554);
+                if (!player || !machine || player[0x3E6] != 0)
+                    return;
+                const unsigned flags =
+                    *reinterpret_cast<const unsigned*>(player + 0x440);
+                if (!(flags & 0x03000000u))
+                {
+                    ended = false;
+                    return;
+                }
+                const unsigned char* state =
+                    **reinterpret_cast<unsigned char* const* const*>(
+                        machine + 4);
+                const int kind = *reinterpret_cast<const int*>(state + 4);
+                const int combat = *reinterpret_cast<const int*>(
+                    *reinterpret_cast<unsigned char* const*>(state + 0x10) + 4);
+                // Precision aim, and what mode 3 keeps them out for too.
+                if (combat == 0x20 || kind == 0x18 || kind == 0x21 ||
+                    (flags & 0x30000000u))
+                    return;
+                bool held = *reinterpret_cast<const float*>(player + 0x4D4) >
+                            0.0f; // just fired
+                if (*reinterpret_cast<const unsigned char*>(0x00F15AB4))
+                {
+                    const unsigned char* pad =
+                        *reinterpret_cast<unsigned char* const*>(0x01101680);
+                    const unsigned char* actions =
+                        **reinterpret_cast<unsigned char* const* const*>(
+                            pad + 0x18);
+                    held = held || (actions[0x11B8] & 4) ||
+                           (actions[0x1188] & 4);
+                }
+                if (held)
+                {
+                    // The five seconds start again, so a long hold keeps them.
+                    *reinterpret_cast<float*>(player + 0x4CC) = 150.0f;
+                    ended = false;
+                    return;
+                }
+                if (ended)
+                    return;
+                ended = true;
+                reinterpret_cast<PFN_PlayerCombat>(
+                    kPlayerInvEndCombatMode)();
+                static unsigned reports = 0;
+                if (reports < 40)
+                {
+                    ++reports;
+                    log("controls: guns put away, the button was let go "
+                        "(Draw guns: hold)");
+                }
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER)
+            {
+                refused = true;
+                log("controls: Draw guns: hold could not read the game; the "
+                    "guns go away by themselves instead");
+            }
+        }
 
         bool digital(int h);
         bool movie_active();
@@ -4300,6 +4378,10 @@ namespace trlvr
         // CONTROLS_IMMERSIVE.md.
         const bool immersive_third_person =
             config().immersive_any() && !camera_first_person_active();
+        hold_weapon_draw_update(!config().draw_auto && !menu &&
+                                !g_cal_drew_guns &&
+                                !config().gesture_controls &&
+                                camera_first_person_active());
         if (immersive_third_person && !g_tp_reported)
         {
             g_tp_reported = true;
@@ -5650,6 +5732,41 @@ namespace trlvr
                 else
                     g_vine_look_side = 0;
             }
+            // Holding a crate with the view locked to it, the turn stick has
+            // nothing to turn: it moves the crate sideways, as the move
+            // stick's left / right does (user report 2026-12-26). It counts
+            // from the stick's first rest, so a turn still held at the grab
+            // is not a push.
+            {
+                static bool armed = false;
+                static int side = 0;
+                float turn_x = 0.0f, turn_y = 0.0f;
+                if (!camera_first_person_push_locked())
+                {
+                    armed = false;
+                    side = 0;
+                }
+                else
+                {
+                    analog(g_look, &turn_x, &turn_y);
+                    if (fabsf(turn_x) < 0.3f)
+                    {
+                        armed = true;
+                        side = 0;
+                    }
+                    else if (armed && fabsf(turn_x) > 0.5f)
+                    {
+                        const int next = turn_x > 0.0f ? 1 : -1;
+                        if (side != next)
+                            log("controls: turn stick %s -> crate sideways",
+                                next > 0 ? "right" : "left");
+                        side = next;
+                    }
+                    if (side && !g_move_dir[0] && !g_move_dir[1] &&
+                        !g_move_dir[2] && !g_move_dir[3])
+                        g_move_dir[side > 0 ? 3 : 1] = true;
+                }
+            }
             // Forklift tank sticks (user 2026-12-13): with a hand on a
             // stick they drive, unless the thumbstick is pushed.
             {
@@ -5956,6 +6073,8 @@ namespace trlvr
                 // One full stick gives smooth_turn_speed degrees/second
                 // (120 by default), with the existing fine-control dead
                 // zone and response curve.
+                if (config().invert_turn)
+                    x = -x;
                 if (camera_first_person_push_locked())
                     g_snap_turn_armed = false; // no turn left over on release
                 else if (config().snap_turn)
@@ -6119,7 +6238,10 @@ namespace trlvr
 
     bool vr_input_two_menu_buttons()
     {
-        return g_logged_kind[1] == XrControllerHpReverb;
+        // SteamVR's OpenXR does not pass the G2's menu buttons on (Oasis
+        // driver); our OpenVR bindings do (Anniversary session 2026-12-26).
+        return g_logged_kind[1] == XrControllerHpReverb &&
+               vr_backend() == VrBackendOpenVr;
     }
 
     VrControllerStyle vr_input_controller_style()

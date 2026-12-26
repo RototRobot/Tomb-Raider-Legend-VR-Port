@@ -111,6 +111,7 @@ namespace
 #include "rear_shape_tests.inc"
 #include "board_leash_tests.inc"
 #include "../vr/menu_theme.h"
+#include "../vr/photo.h"
 #include "menu_panel_tests.inc"
 #include "../vr/gyro_aim.h"
 #include "gyro_aim_tests.inc"
@@ -168,6 +169,7 @@ int main()
     test_menu_rows();
     test_menu_platform();
     test_menu_theme();
+    test_photo_remap();
     test_gyro_aim();
     test_ambient_occlusion();
     test_finger_input();

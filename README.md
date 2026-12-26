@@ -17,10 +17,10 @@ available.
 > about that.
 
 > [!NOTE]
-> **Version 1.3.1.** It is playable from start to finish in third person and
+> **Version 1.3.2.** It is playable from start to finish in third person and
 > most of the way in first person. Bug reports with logs are very welcome; see
 > [Troubleshooting](#troubleshooting). What changed is in
-> [`release/RELEASE_NOTES_1.3.1.md`](release/RELEASE_NOTES_1.3.1.md).
+> [`release/RELEASE_NOTES_1.3.2.md`](release/RELEASE_NOTES_1.3.2.md).
 
 > [!IMPORTANT]
 > **Windows may block this mod from running.**
@@ -174,6 +174,10 @@ place under both. The main menu shows the version and the runtime in use.
 - **Physical crouch**: crouch for real to crouch.
 - **Roomscale**: walk around your room and Lara follows, stopping at walls; a
   real step plays her walk animation.
+- **Lara holds on for you** (gesture controls off): her own hands grip ledges, bars,
+  ladders, ropes and crates, and the view turns to face what she holds.
+- **Take a photo**: a wide flat picture for sharing outside VR, saved in the
+  `photos` folder next to the game.
 - **Hand collision**: hands stop at walls and floors, and at Lara's own body
   in full-body mode.
 - **Body physics** (full body): the torso gives a little as she moves, and
@@ -306,7 +310,7 @@ Touch-style controllers (Reverb G2, Quest, Rift):
 | Left stick | Move |
 | Left stick click / double click / hold | Gear menu / recentre the view / pause (Oculus Touch: the left menu button) |
 | Both sticks held in | Settings panel (Oculus Touch: hold the left menu button) |
-| Reverb G2 menu buttons (Oasis driver) | Left: pause, hold for the settings panel. Right: PDA, hold to recentre |
+| Reverb G2 menu buttons (Oasis driver) | Left: pause, hold for the settings panel. Right: PDA, hold to recentre. With `vr_runtime = openvr` only: SteamVR's OpenXR does not pass them on |
 | Right stick | Turn |
 | Right stick click / double click / hold | Switch weapons / PDA / binoculars |
 | Left trigger | Action, interact, pull the grapple |
@@ -468,7 +472,10 @@ first and third person at any time in gameplay.
 | `aim_mode` | `hand` | `hands` aims between both pistols; `hands_head` mixes in the headset |
 | `two_handed_mode` | `auto` | Long-gun foregrip: `auto` (bring the hand close), `toggle`, `hold` |
 | `turn_mode` | `smooth` | `snap` turns by `snap_turn_degrees` (30) |
-| `push_faces_object` | `1` | First person: the view faces a crate or cage while Lara holds it, and the stick does not turn you |
+| `push_faces_object` | `1` | First person: the view faces a crate or cage while Lara holds it, and the turn stick moves it sideways instead of turning you |
+| `face_ledges` | `1` | First person, gesture controls off: the view turns to a ledge Lara catches, and with her round its corners |
+| `weapon_draw` | `auto` | First person, gesture controls off. `auto`: the grip draws the guns and they go away 5 seconds after their last use. `hold`: they are out only while the grip is held or you fire |
+| `invert_turn` | `0` | `1` = the right stick turns the other way |
 | `comfort_vignette` | `off` | `jumps` or `full` darkens the edge of view while moving |
 | `physical_crouch` | `1` | Crouch for real to crouch |
 | `auto_secure_catch` | `off` | One-hand catches secure themselves: `bars` (swing bars only) or `all` (ledges and bars) |
@@ -498,6 +505,7 @@ first and third person at any time in gameplay.
 | `anisotropic_filtering` | `16` | Texture filtering forced on every texture: floors and walls at an angle stay sharp further away. `0` = the game's own, or `2`, `4`, `8` |
 | `ambient_occlusion` / `ambient_occlusion_radius` | `0` / `0.5` | Soft shading in corners and where things touch, `0` (off) to `1`, and its reach in metres (System > Picture) |
 | `sharpening` | `0` | CAS sharpening of the headset image, `0` (off) to `1`; live in the settings panel (System > Picture) |
+| `photo_fov` | `110` | How wide "Take a photo" pictures are, degrees (60 to 116); System > Photo. They are saved as PNG in the `photos` folder next to the game |
 | `picture_saturation`, `picture_vibrance`, `picture_temperature`, `picture_tint`, `picture_fake_hdr` | neutral | Colour of the headset image (System > Picture) |
 | `picture_lift` / `picture_gamma` / `picture_gain`, `picture_lut` / `picture_lut_strength`, `picture_posterize` | neutral | Colour grading, including LUT files from the `trlvr_luts` folder (advanced settings) |
 | `fullscreen_effects` | `off` | The game's glow/bloom: `on`, `off` or `game` |

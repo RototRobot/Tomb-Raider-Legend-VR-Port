@@ -18,7 +18,8 @@ SETTINGS PANEL (1.1.0)
 ----------------------
 Reverb G2, WMR, Index   Hold both sticks in for 0.6 s
 Oculus Touch            Hold the left menu button (a tap pauses)
-Reverb G2 (Oasis)       Hold the left menu button too (a tap pauses)
+Reverb G2 (Oasis)       Hold the left menu button too (a tap pauses);
+                        with vr_runtime = openvr only
 Keyboard                Insert
 In the panel: point with your main hand and pull the trigger, or left stick
 moves, A selects, B goes back, right stick scrolls. The same gesture closes
@@ -37,10 +38,11 @@ Left stick long click       Pause (Escape); Oculus Touch: left menu button
 Left menu button            Pause (Escape); hold: settings panel
 Right menu button           Reverb G2: PDA (Tab); hold: recenter the VR view
                             (On the G2 the menu buttons need the Oasis
-                            driver; Microsoft's keeps them for SteamVR's
+                            driver and vr_runtime = openvr; Microsoft's keeps them for SteamVR's
                             dashboard. The stick shortcuts always work.)
 
-Right stick                 Turn the camera (mouse movement)
+Right stick                 Turn the camera (mouse movement); first person,
+                            Lara holding a crate: move it sideways
 Right stick short click     Switch weapons (End)
 Right stick double click    Open the PDA (Tab)
 Right stick long click      Use binoculars (Page Down)

@@ -5,6 +5,7 @@
 #include "../common/config.h"
 #include "../common/log.h"
 #include "../vr/vr_session.h"
+#include "../vr/vr_submit.h"
 #include "../vr/tune.h"
 #include "../vr/vr_backend.h"
 #include "../vr/tr7_menu_hook.h"
@@ -647,20 +648,6 @@ namespace trlvr
                    L"first_person_tracked_hands",
                    "First person only. Off: her arms keep the game's "
                    "animation. Needs Hands on controllers.");
-            {
-                // Moved here from the pause menu's old VR Settings page.
-                const bool world = c.hand_collision;
-                const bool body_hit = c.hand_body_collision;
-                int hits = world ? (body_hit ? 2 : 1) : (body_hit ? 3 : 0);
-                if (ImGui::Combo("Hand collision", &hits,
-                                 "Off\0Walls and floors\0"
-                                 "Walls, floors and her body\0"
-                                 "Her body only\0"))
-                    config_set_hand_collision(hits == 1 || hits == 2,
-                                              hits == 2 || hits == 3);
-                help("Whether your hands stop at walls and floors, and at "
-                     "Lara's own body (full body).");
-            }
             if (g_adv)
             {
                 ImGui::BeginDisabled(!c.first_person_full_body);
@@ -2109,7 +2096,9 @@ namespace trlvr
             }
         }
 
-        void weapons_section(Config& c)
+        // Always shown at the top of Controls. The same settings in the same
+        // places as Tomb Raider: Anniversary VR (user 2026-12-26).
+        void hands_section(Config& c)
         {
             bool lefty = c.left_handed;
             if (ImGui::Checkbox("Left-handed", &lefty))
@@ -2122,21 +2111,77 @@ namespace trlvr
             help("Swaps the thumbsticks (and their clicks), face buttons and "
                  "trackpads between the controllers: with Left-handed on, a "
                  "full mirror of the controls. Grips stay with their hand.");
-            toggle("Two-handed long guns", &c.two_handed_guns, L"controls",
-                   L"two_handed_guns",
-                   "Grip with the free hand near a long gun's front to hold "
-                   "it two-handed; the gun and aim pivot toward that hand.");
+            {
+                int draw = c.draw_auto ? 1 : 0;
+                ImGui::BeginDisabled(c.gesture_controls);
+                if (ImGui::Combo("Draw guns", &draw, "Hold\0Auto\0"))
+                    config_set_draw_auto(draw == 1);
+                ImGui::EndDisabled();
+                help("First person with Gesture controls off. Auto: the grip "
+                     "draws the guns, and they go away 5 seconds after you "
+                     "last use them. Hold: they are out only while the grip "
+                     "is held, or while you fire. Third person always uses "
+                     "Auto.");
+            }
             int aim = c.aim_mode;
-            if (g_adv && ImGui::Combo("Aim with", &aim,
+            if (ImGui::Combo("Aim with", &aim,
                              "Main hand\0Both hands\0Hands and head\0"))
             {
                 c.aim_mode = aim;
                 config_save_setting(L"controls", L"aim_mode",
                     aim == 2 ? L"hands_head" : aim == 1 ? L"hands" : L"hand");
             }
-            if (g_adv)
-                help("Both hands: with two pistols drawn, aim between them. Hands "
+            help("Both hands: with two pistols drawn, aim between them. Hands "
                  "and head: averaged with where the headset looks.");
+            ImGui::BeginDisabled(!c.gesture_controls);
+            int pistols = c.single_pistols ? 1 : 0;
+            if (ImGui::Combo("Pistols from the hips", &pistols,
+                             "Either hip draws both\0Each hip draws its own\0"))
+            {
+                c.single_pistols = pistols == 1;
+                config_save_setting(L"controls", L"pistol_mode",
+                                    pistols == 1 ? L"single" : L"akimbo");
+            }
+            help("Needs Gesture controls. Each hip: a pistol is fired by its "
+                 "own hand's trigger; one pistol fires at half the rate.");
+            ImGui::EndDisabled();
+            {
+                const bool world = c.hand_collision;
+                const bool body_hit = c.hand_body_collision;
+                int hits = world ? (body_hit ? 2 : 1) : (body_hit ? 3 : 0);
+                if (ImGui::Combo("Hand collision", &hits,
+                                 "Off\0Walls and floors\0"
+                                 "Walls, floors and her body\0"
+                                 "Her body only\0"))
+                    config_set_hand_collision(hits == 1 || hits == 2,
+                                              hits == 2 || hits == 3);
+                help("Whether your hands stop at walls and floors, and at "
+                     "Lara's own body (full body).");
+            }
+        }
+
+        void weapons_section(Config& c)
+        {
+            toggle("Two-handed long guns", &c.two_handed_guns, L"controls",
+                   L"two_handed_guns",
+                   "Grip with the free hand near a long gun's front to hold "
+                   "it two-handed; the gun and aim pivot toward that hand.");
+            ImGui::BeginDisabled(!c.two_handed_guns);
+            int two_hand = c.two_handed_mode;
+            if (ImGui::Combo("Two-hand grip", &two_hand,
+                             "Auto\0Grip toggle\0Grip hold\0"))
+            {
+                c.two_handed_mode = two_hand;
+                config_save_setting(L"controls", L"two_handed_mode",
+                    two_hand == 1 ? L"toggle"
+                    : two_hand == 2 ? L"hold" : L"auto");
+            }
+            help("Auto: the free hand takes the front of the gun when it "
+                 "comes near. Grip toggle: press grip near it to take "
+                 "hold, press again to let go. Grip hold: hold grip near "
+                 "it; release to let go. Only the grip lets go "
+                 "in these two modes.");
+            ImGui::EndDisabled();
             toggle("Aim along the controller", &c.controller_aim, L"controls",
                    L"controller_aim",
                    "First person: weapons aim along the controller. Off: "
@@ -2167,30 +2212,21 @@ namespace trlvr
                    L"vr_crosshair",
                    "A crosshair at the point the shot will hit, instead of "
                    "the game's flat reticles.");
-            ImGui::BeginDisabled(!c.gesture_controls);
-            int pistols = c.single_pistols ? 1 : 0;
-            if (ImGui::Combo("Pistols from the hips", &pistols,
-                             "Either hip draws both\0Each hip draws its own\0"))
-            {
-                c.single_pistols = pistols == 1;
-                config_save_setting(L"controls", L"pistol_mode",
-                                    pistols == 1 ? L"single" : L"akimbo");
-            }
-            help("Needs Gesture controls. Each hip: a pistol is fired by its "
-                 "own hand's trigger; one pistol fires at half the rate.");
-            ImGui::EndDisabled();
         }
 
         void turning_section(Config& c)
         {
             int snap = c.snap_turn ? 1 : 0;
-            if (ImGui::Combo("First-person turning", &snap, "Smooth\0Snap\0"))
+            if (ImGui::Combo("Turning", &snap, "Smooth\0Snap\0"))
             {
                 c.snap_turn = snap == 1;
                 config_save_setting(L"controls", L"turn_mode",
                                     snap == 1 ? L"snap" : L"smooth");
             }
             help("How the right stick turns you in first person.");
+            toggle("Invert turning", &c.invert_turn, L"controls",
+                   L"invert_turn",
+                   "Reverses the right stick: pushing left turns right.");
             if (c.snap_turn)
                 slider("Snap angle", &c.snap_turn_degrees, 5.0f, 180.0f,
                        "%.0f deg", L"controls", L"snap_turn_degrees", nullptr);
@@ -2201,8 +2237,13 @@ namespace trlvr
             toggle("Face crates while moving them", &c.push_faces_object,
                    L"controls", L"push_faces_object",
                    "First person: while Lara holds a crate or cage you face "
-                   "it and the stick does not turn you. You can still look "
-                   "around. Off: the stick turns you as usual.");
+                   "it, and the turn stick moves it sideways instead of "
+                   "turning you. You can still look around. Off: the stick "
+                   "turns you as usual.");
+            toggle("Face ledges when she grabs them", &c.face_ledges,
+                   L"controls", L"face_ledges",
+                   "First person with Gesture controls off: you turn to the "
+                   "ledge Lara catches, and with her round its corners.");
             int vignette = c.comfort_vignette;
             if (ImGui::Combo("Comfort vignette", &vignette,
                              "Off\0Jumps and rolls\0All movement\0"))
@@ -2763,6 +2804,9 @@ namespace trlvr
             help("Which VR system the game starts on. OpenXR only never "
                  "starts SteamVR behind your back: if OpenXR fails, the log "
                  "says why. Takes effect after restarting the game.");
+            help("Reverb G2 with the Oasis driver: the controllers' menu "
+                 "buttons only work with OpenVR. SteamVR's OpenXR does not "
+                 "pass them on.");
             if (c.vr_runtime != started_with)
                 ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f),
                                    "Restart the game to apply this.");
@@ -3056,6 +3100,9 @@ namespace trlvr
             }
             if (begin_tab("Controls"))
             {
+                ImGui::SeparatorText("Hands and aiming");
+                hands_section(c);
+                ImGui::SeparatorText("Controls");
                 controls_section(c);
                 if (ImGui::CollapsingHeader("Weapons and aiming"))
                     weapons_section(c);
@@ -3072,6 +3119,24 @@ namespace trlvr
                        "Shows every setting in every tab: tuning, physics, "
                        "experiments and test tools. Off: only the everyday "
                        "ones; the hidden settings keep their values.");
+                if (vr)
+                {
+                    ImGui::SeparatorText("Photo");
+                    if (ImGui::Button("Take a photo"))
+                    {
+                        vr_submit_take_photo();
+                        set_open(false);
+                    }
+                    help("Saves a wide flat picture (PNG, up to 3840x2160) "
+                         "in the photos folder next to the game, to show "
+                         "outside VR. This window closes and a three second "
+                         "countdown starts: look at the middle of what you "
+                         "want in the picture.");
+                    slider("Photo width", &c.photo_fov, 60.0f, 116.0f,
+                           "%.0f deg", L"vr", L"photo_fov",
+                           "How much fits in: wider shows more, but "
+                           "stretches things at the edges.");
+                }
                 ImGui::SeparatorText("Picture");
                 slider("Brightness", &c.picture_brightness, -0.5f, 0.5f,
                        "%+.2f", L"vr", L"picture_brightness",

@@ -561,6 +561,8 @@ namespace trlvr
         float menu_lara_up = 0.0f;
         float menu_model_distance = 0.75f;  // outfit preview, share of menu_distance
         float menu_scene_turn = 0.0f;
+        // How wide "Take a photo" pictures are, degrees across.
+        float photo_fov = 110.0f;
         // Hide the gameplay HUD (health, ammo, prompts) outright instead of
         // letting it fade. World markers and the binocular view stay.
         bool hide_gameplay_hud = false;
@@ -666,6 +668,10 @@ namespace trlvr
         // trackpads swap hands, for full southpaw play with left_handed.
         // Triggers follow left_handed; grips stay with their hand.
         bool mirror_controls = false;
+        // [controls] weapon_draw, first person with gesture controls off:
+        // auto = the lock-on grip draws the guns and they go away 5 s after
+        // their last use (the game's own way); hold = only while it is held.
+        bool draw_auto = true;
         // Gripping near a long gun's fore-end with the free hand steadies it:
         // the gun then points from the trigger hand toward that hand.
         bool two_handed_guns = true;
@@ -679,7 +685,10 @@ namespace trlvr
         // First-person turning on the right stick: smooth (false) or snap
         // turns of snap_turn_degrees.
         bool snap_turn = false;
+        bool face_ledges = true;        // the view turns to a caught ledge
         bool push_faces_object = true;  // the view faces a crate being moved
+        // Right stick turning reversed (left pushes turn right).
+        bool invert_turn = false;
         float snap_turn_degrees = 30.0f;
         // Smooth turning speed at full stick, degrees per second.
         float smooth_turn_speed = 120.0f;
@@ -742,6 +751,7 @@ namespace trlvr
     void config_set_third_person_mode(int mode);
     void config_set_start_view(int view);
     void config_set_mirror_controls(bool on);
+    void config_set_draw_auto(bool on);
     // 0 both, 1 stick, 2 sliders.
     void config_set_tp_scale_control(int mode);
     // 0 controller, 1 interaction; also presets gear_menu and tp_scale_control.

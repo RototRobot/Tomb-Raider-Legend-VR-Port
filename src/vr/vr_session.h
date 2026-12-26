@@ -66,6 +66,11 @@ namespace trlvr
     // The eye frusta and offsets for that frame. Until the first call the
     // session reports a provisional symmetric frustum.
     void vr_set_eye_views(const XrEyeView eyes[2]);
+    // The next frame drawn is a wide level photo (photo.h), `degrees` across,
+    // until vr_photo_end. After the frame's eye views and poses are set.
+    bool vr_photo_begin(float degrees);
+    void vr_photo_end();
+    bool vr_photo_frame();
 
     // Head pose as a view matrix in the engine's row-vector convention,
     // in game units. Identity until a pose has been read.

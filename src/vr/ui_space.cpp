@@ -453,6 +453,9 @@ namespace trlvr
             if (g_box_replaced && (caller == kBoxLeft || caller == kBoxRight))
                 return;
             g_box_replaced = false;
+            // The menu's mouse cursor has no place in a photo.
+            if (caller == kCursor && vr_photo_frame())
+                return;
             if (!v || count <= 0 || !menu_style_active())
             {
                 g_original_quads(flags, texture, v, count, sort);

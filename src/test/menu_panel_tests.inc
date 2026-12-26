@@ -277,3 +277,35 @@ static void test_menu_panel()
     CHECK(menu_hold_update(h, true, 9000, 0.0f, false, &game) == MenuHoldNone && game);
     CHECK(menu_hold_update(h, false, 9100, 0.0f, false, &game) == MenuHoldNone && !game);
 }
+
+// The photo's halves: a direction lands where a wide camera would put it.
+static void test_photo_remap()
+{
+    const float eyes[2][4] = { { -1.2f, 0.9f, -1.1f, 1.0f }, { -0.9f, 1.2f, -1.1f, 1.0f } };
+    const float w = 1.428f, h = w * 9.0f / 16.0f, roll = 0.2f;
+    for (int eye = 0; eye < 2; ++eye)
+    {
+        PhotoRemap p{};
+        const float* t = eyes[eye];
+        CHECK(photo_remap(t, eye, w, h, sinf(roll), cosf(roll), &p));
+        const float spots[4][2] = { { 0, 0 }, { 0.7f, -0.4f }, { -0.6f, 0.5f }, { 1.3f, 0.1f } };
+        for (const auto& s : spots)
+        {
+            // The direction in the tilted head, then in that eye's picture.
+            const float x = s[0] * cosf(roll) + s[1] * sinf(roll);
+            const float y = -s[0] * sinf(roll) + s[1] * cosf(roll);
+            const float nx = (2 * x - t[0] - t[1]) / (t[1] - t[0]);
+            const float ny = (2 * y - t[2] - t[3]) / (t[3] - t[2]);
+            const float px = p.x[0] * nx + p.x[1] * ny + p.x[2];
+            const float py = p.y[0] * nx + p.y[1] * ny + p.y[2];
+            // Across the whole photo: its left half is the left eye's.
+            const float across = 0.5f * (px + (eye ? 1.0f : -1.0f));
+            CHECK(fabsf(across - s[0] / w) < 1e-4f && fabsf(py - s[1] / h) < 1e-4f);
+        }
+    }
+    unsigned a = 0, b = 0;
+    photo_size(4992, &a, &b);
+    CHECK(a == 3840 && b == 2160);
+    photo_size(3000, &a, &b);
+    CHECK(a <= 3000 && a * 9 == b * 16);
+}

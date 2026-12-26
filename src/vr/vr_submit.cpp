@@ -11,6 +11,7 @@
 #include "ui_space.h"
 #include "menu_theme.h"
 #include "menu_panel.h"
+#include "photo.h"
 #include "sharpen.h"
 #include "ambient_occlusion.h"
 #include "../proxy/overlay.h"
@@ -7072,6 +7073,142 @@ namespace trlvr
         }
     }
 
+    namespace
+    {
+        // A wide flat photo: counts down, keeps the last normal image, has
+        // the next frame drawn as the photo and shows the kept image in the
+        // headset meanwhile.
+        enum PhotoPhase { PhotoIdle, PhotoCountdown, PhotoArmed };
+        PhotoPhase g_photo_phase = PhotoIdle;
+        ULONGLONG g_photo_due = 0;
+        int g_photo_shown = 0;
+        IDirect3DSurface9* g_photo_keep = nullptr;
+
+        void photo_release()
+        {
+            if (g_photo_keep)
+                g_photo_keep->Release();
+            g_photo_keep = nullptr;
+        }
+
+        void photo_failed(const char* why, HRESULT hr)
+        {
+            log("photo: %s (0x%08lX)", why, hr);
+            vr_submit_notice(trw(L"Photo"),
+                             trw(L"The photo could not be saved."));
+        }
+
+        // Once a frame, before the notices are drawn.
+        void photo_countdown()
+        {
+            wchar_t name[64]{};
+            if (photo_save_result(name, 64))
+            {
+                wchar_t body[160]{};
+                _snwprintf_s(body, _TRUNCATE, L"%ls\n%ls",
+                             trw(name[0] ? L"Saved in the photos folder:"
+                                         : L"The photo could not be saved."),
+                             name);
+                vr_submit_notice(trw(L"Photo"), body);
+            }
+            if (g_photo_phase != PhotoCountdown)
+                return;
+            const ULONGLONG now = GetTickCount64();
+            const int left = now >= g_photo_due ? 0
+                : (int)((g_photo_due - now + 999) / 1000);
+            if (left > 0 && left != g_photo_shown)
+            {
+                wchar_t body[160]{};
+                _snwprintf_s(body, _TRUNCATE, L"%ls\n%d",
+                             trw(L"Look at the middle of the picture."),
+                             left);
+                vr_submit_notice(trw(L"Photo"), body);
+                g_photo_shown = left;
+            }
+        }
+
+        // The finished normal image, just before it is submitted.
+        void photo_arm(IDirect3DSurface9* image)
+        {
+            if (g_photo_phase != PhotoCountdown ||
+                GetTickCount64() < g_photo_due)
+                return;
+            g_photo_phase = PhotoIdle;
+            photo_release();
+            D3DSURFACE_DESC d{};
+            HRESULT hr = image->GetDesc(&d);
+            if (SUCCEEDED(hr))
+                hr = g_device->CreateRenderTarget(d.Width, d.Height, d.Format,
+                    D3DMULTISAMPLE_NONE, 0, FALSE, &g_photo_keep, nullptr);
+            if (SUCCEEDED(hr))
+                hr = g_device->StretchRect(image, nullptr, g_photo_keep,
+                                           nullptr, D3DTEXF_NONE);
+            if (FAILED(hr))
+            {
+                photo_release();
+                photo_failed("no copy of the last image", hr);
+                return;
+            }
+            g_photo_phase = PhotoArmed;
+        }
+
+        void photo_capture(IDirect3DSurface9* image)
+        {
+            D3DSURFACE_DESC d{};
+            HRESULT hr = image->GetDesc(&d);
+            const bool ten = d.Format == D3DFMT_A2R10G10B10;
+            if (SUCCEEDED(hr) && !ten && d.Format != D3DFMT_A8R8G8B8 &&
+                d.Format != D3DFMT_X8R8G8B8)
+                hr = E_NOTIMPL;
+            IDirect3DSurface9* memory = nullptr;
+            if (SUCCEEDED(hr))
+                hr = g_device->CreateOffscreenPlainSurface(d.Width, d.Height,
+                    d.Format, D3DPOOL_SYSTEMMEM, &memory, nullptr);
+            if (SUCCEEDED(hr))
+                hr = g_device->GetRenderTargetData(image, memory);
+            D3DLOCKED_RECT lock{};
+            if (SUCCEEDED(hr))
+                hr = memory->LockRect(&lock, nullptr, D3DLOCK_READONLY);
+            if (SUCCEEDED(hr))
+            {
+                const size_t row = (size_t)d.Width * 4;
+                unsigned char* pixels =
+                    static_cast<unsigned char*>(malloc(row * d.Height));
+                if (!pixels)
+                    hr = E_OUTOFMEMORY;
+                for (UINT y = 0; pixels && y < d.Height; ++y)
+                {
+                    const unsigned char* from =
+                        static_cast<const unsigned char*>(lock.pBits) +
+                        (size_t)y * lock.Pitch;
+                    memcpy(pixels + row * y, from, row);
+                    if (!ten)
+                        continue;
+                    DWORD* p = reinterpret_cast<DWORD*>(pixels + row * y);
+                    for (UINT x = 0; x < d.Width; ++x)
+                        p[x] = ((p[x] >> 22 & 255) << 16) |
+                               ((p[x] >> 12 & 255) << 8) | (p[x] >> 2 & 255);
+                }
+                memory->UnlockRect();
+                if (pixels && !photo_save_async(pixels, d.Width, d.Height))
+                    hr = E_FAIL;
+            }
+            if (memory)
+                memory->Release();
+            if (FAILED(hr))
+                photo_failed("could not read the image back", hr);
+        }
+    }
+
+    void vr_submit_take_photo()
+    {
+        if (g_photo_phase != PhotoIdle || vr_photo_frame())
+            return;
+        g_photo_phase = PhotoCountdown;
+        g_photo_due = GetTickCount64() + 3000;
+        g_photo_shown = 0;
+    }
+
     bool vr_submit_ready()
     {
         return g_ready;
@@ -7080,6 +7217,9 @@ namespace trlvr
     void vr_submit_release_targets()
     {
         menu_model_marks_release();
+        photo_release();
+        g_photo_phase = PhotoIdle;
+        vr_photo_end();
         imgui_release();
         sharpen_release();
         ao_release();
@@ -7450,6 +7590,19 @@ namespace trlvr
         if (frame.eyes_valid)
             vr_set_eye_views(frame.eyes);
         vr_set_render_poses(frame.poses, kPoseCount);
+        if (g_photo_phase == PhotoArmed)
+        {
+            // No wider than the game has scenery for.
+            const float widest = tune_cull_fov() - 4.0f;
+            const float degrees = fminf(config().photo_fov,
+                                        fmaxf(60.0f, widest));
+            g_photo_phase = PhotoIdle;
+            if (vr_photo_begin(degrees))
+                log("photo: this frame is a photo, %.0f degrees wide",
+                    degrees);
+            else
+                photo_failed("no head pose", E_FAIL);
+        }
         perf_frame(after);
     }
 
@@ -7502,6 +7655,12 @@ namespace trlvr
             g_blur_drawn = false;
             if (g_blur_at && GetTickCount64() - g_blur_at > 3000)
                 blur_release();
+            // The headset shows the last normal image while a photo is drawn, so
+            // the mod's own overlays stay out of it.
+            const bool photo = vr_photo_frame();
+            if (!photo)
+            {
+            photo_countdown();
             vr_menu_layout_frame();
             if (g_platform_at && GetTickCount64() - g_platform_at > 3000)
                 platform_release();
@@ -7529,6 +7688,9 @@ namespace trlvr
             draw_menu_pointer(back_buffer);
             // The settings overlay, over the game and the mod's own drawing.
             draw_settings_panel(back_buffer, 2);
+            }
+            else
+                draw_pouch_items(back_buffer);
             // Nothing flips the eye on this path, so anything that misses the
             // per-pass substitution would otherwise keep whichever eye happened
             // to be current when the mode started. Centre is the honest answer
@@ -7556,10 +7718,20 @@ namespace trlvr
                 grade.saturation = c.picture_saturation;
                 grade.vibrance = c.picture_vibrance;
                 grade.posterize = c.picture_posterize;
-                grade_apply(g_device, submitted, 2, grade);
+                grade_apply(g_device, submitted, photo ? 1 : 2, grade);
             }
             if (submitted && config().sharpening > 0.0f)
-                sharpen_apply(g_device, submitted, 2, config().sharpening);
+                sharpen_apply(g_device, submitted, photo ? 1 : 2,
+                              config().sharpening);
+            if (photo)
+            {
+                if (submitted)
+                    photo_capture(submitted);
+                submitted = g_photo_keep;
+                vr_photo_end();
+            }
+            else if (submitted)
+                photo_arm(submitted);
             if (!submitted || !submit_side_by_side(submitted))
             {
                 if (!g_no_frame && g_failures++ == 0)

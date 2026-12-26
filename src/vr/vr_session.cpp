@@ -1,4 +1,5 @@
 #include "vr_session.h"
+#include "photo.h"
 #include "camera_head.h"
 #include "stereo.h"
 
@@ -346,6 +347,111 @@ namespace trlvr
                 log("vr: eye frustum aspect %.3f (the back buffer was sized "
                     "for %.3f)", vr_eye_aspect(), provisional_aspect);
             g_eyes_from_runtime = true;
+        }
+    }
+
+    // The frame being drawn is a photo (photo.h): the eyes stand together in
+    // the head's middle and their pictures are remapped to the photo's two
+    // halves. The eyes' own tangents stay, so menus and the HUD keep the
+    // size they have in the headset.
+    static bool g_photo_frame = false;
+    static PhotoRemap g_photo_remap[2]{};
+    static EyeInfo g_photo_saved_eyes[2]{};
+
+    bool vr_photo_begin(float degrees)
+    {
+        if (!g_ready || !g_pose_valid || g_photo_frame)
+            return false;
+        const float half_w = tanf(0.5f * degrees * 0.01745329252f);
+        const Mat34& head =
+            g_tracked_poses[kPoseHmd].mDeviceToAbsoluteTracking;
+        for (int i = 0; i < 2; ++i)
+            if (!photo_remap(&g_eyes[i].tan_left, i, half_w,
+                             half_w * 9.0f / 16.0f, head.m[1][0],
+                             head.m[1][1], &g_photo_remap[i]))
+                return false;
+        for (int i = 0; i < 2; ++i)
+        {
+            g_photo_saved_eyes[i] = g_eyes[i];
+            EyeInfo& e = g_eyes[i];
+            e.offset_x = e.offset_y = e.offset_z = 0.0f;
+            for (int row = 0; row < 3; ++row)
+                for (int col = 0; col < 3; ++col)
+                    e.rot[row][col] = row == col ? 1.0f : 0.0f;
+        }
+        ++g_eyes_generation;
+        g_photo_frame = true;
+        return true;
+    }
+
+    void vr_photo_end()
+    {
+        if (!g_photo_frame)
+            return;
+        g_photo_frame = false;
+        g_eyes[0] = g_photo_saved_eyes[0];
+        g_eyes[1] = g_photo_saved_eyes[1];
+        ++g_eyes_generation;
+    }
+
+    bool vr_photo_frame()
+    {
+        return g_photo_frame;
+    }
+
+    // In place: a matrix whose columns are clip x, y, z, w, given as the
+    // game's registers (one column each).
+    static void photo_registers(Eye eye, float* regs)
+    {
+        if (!g_photo_frame || eye == EyeCenter)
+            return;
+        const PhotoRemap& p = g_photo_remap[eye == EyeRight ? 1 : 0];
+        for (int k = 0; k < 4; ++k)
+        {
+            const float x = regs[k], y = regs[4 + k], w = regs[12 + k];
+            regs[k] = p.x[0] * x + p.x[1] * y + p.x[2] * w;
+            regs[4 + k] = p.y[0] * x + p.y[1] * y + p.y[2] * w;
+        }
+    }
+
+    static void photo_clip(Eye eye, float m[4][4])
+    {
+        if (!g_photo_frame || eye == EyeCenter)
+            return;
+        const PhotoRemap& p = g_photo_remap[eye == EyeRight ? 1 : 0];
+        for (int k = 0; k < 4; ++k)
+        {
+            const float x = m[k][0], y = m[k][1], w = m[k][3];
+            m[k][0] = p.x[0] * x + p.x[1] * y + p.x[2] * w;
+            m[k][1] = p.y[0] * x + p.y[1] * y + p.y[2] * w;
+        }
+    }
+
+    static void photo_uv(Eye eye, float* u, float* v)
+    {
+        if (!g_photo_frame || eye == EyeCenter)
+            return;
+        const PhotoRemap& p = g_photo_remap[eye == EyeRight ? 1 : 0];
+        const float x = 2.0f * *u - 1.0f, y = 1.0f - 2.0f * *v;
+        *u = 0.5f + 0.5f * (p.x[0] * x + p.x[1] * y + p.x[2]);
+        *v = 0.5f - 0.5f * (p.y[0] * x + p.y[1] * y + p.y[2]);
+    }
+
+    // Clip-space planes for the remapped positions.
+    static void photo_planes(Eye eye, float planes[6][4], unsigned count)
+    {
+        if (!g_photo_frame || eye == EyeCenter)
+            return;
+        const PhotoRemap& p = g_photo_remap[eye == EyeRight ? 1 : 0];
+        const float det = p.x[0] * p.y[1] - p.x[1] * p.y[0];
+        if (fabsf(det) < 1e-9f)
+            return;
+        for (unsigned i = 0; i < count && i < 6; ++i)
+        {
+            const float a = planes[i][0], b = planes[i][1];
+            planes[i][0] = (a * p.y[1] - b * p.y[0]) / det;
+            planes[i][1] = (b * p.x[0] - a * p.x[1]) / det;
+            planes[i][3] -= planes[i][0] * p.x[2] + planes[i][1] * p.y[2];
         }
     }
 
@@ -1227,6 +1333,7 @@ namespace trlvr
             return false;
         memcpy(out, g_cut_clip[e], sizeof(g_cut_clip[e]));
         *count = g_cut_clip_count[e];
+        photo_planes(eye, out, *count);
         return true;
     }
 
@@ -1397,6 +1504,7 @@ namespace trlvr
         const Mat4 m = place * menu_eye_clip(menu_eye_pose(eye), in.tan_left,
             in.tan_right, in.tan_top, in.tan_bottom, 0.05f, 1000.0f);
         memcpy(out, m.m, sizeof(m.m));
+        photo_clip(eye, out);
         return true;
     }
 
@@ -1758,6 +1866,7 @@ namespace trlvr
         const Mat4 m = place * menu_eye_clip(menu_eye_pose(eye), in.tan_left,
             in.tan_right, in.tan_top, in.tan_bottom, near_z, far_z);
         memcpy(out, m.m, sizeof(m.m));
+        photo_clip(eye, out);
         static bool reported = false;
         if (!reported)
         {
@@ -1795,7 +1904,8 @@ namespace trlvr
         return true;
     }
 
-    bool vr_substitute_c0_for_eye(const float* in, float* out, Eye eye)
+    static bool substitute_c0_for_eye_impl(const float* in, float* out,
+                                           Eye eye)
     {
         g_world_draw.valid = false;
         if (eye == EyeLeft || eye == EyeRight)
@@ -2514,6 +2624,14 @@ namespace trlvr
         return true;
     }
 
+    bool vr_substitute_c0_for_eye(const float* in, float* out, Eye eye)
+    {
+        if (!substitute_c0_for_eye_impl(in, out, eye))
+            return false;
+        photo_registers(eye, out);
+        return true;
+    }
+
     bool vr_substitute_c0_other_eye(const float* in, float* out, Eye eye)
     {
         if (g_world_draw.valid && in && out &&
@@ -2522,6 +2640,7 @@ namespace trlvr
             const Mat4 tail = eye_tail_cached(eye, g_world_draw.projection,
                 g_world_draw.projection_inv, g_world_draw.paused_head);
             registers_from_matrix(g_world_draw.m * tail, out);
+            photo_registers(eye, out);
             cut_planes_for_draw(eye, g_world_draw.projection_inv, tail);
             return true;
         }
@@ -3310,6 +3429,7 @@ namespace trlvr
         // Texture v runs down from the up edge, whose tangent OpenVR calls
         // "bottom" (its top/bottom are backwards; see projection_from_tangents).
         *v = (projection.tan_bottom - point[1] / depth) / dy;
+        photo_uv(eye, u, v);
         return std::isfinite(*u) && std::isfinite(*v);
     }
 
@@ -3357,6 +3477,7 @@ namespace trlvr
         // Texture v runs down from the up edge, whose tangent OpenVR calls
         // "bottom" (its top/bottom are backwards; see projection_from_tangents).
         *v = (projection.tan_bottom - point[1] / depth) / dy;
+        photo_uv(eye, u, v);
         return std::isfinite(*u) && std::isfinite(*v);
     }
 
@@ -3427,6 +3548,7 @@ namespace trlvr
             return false;
         *u = (point[0] / depth - projection.tan_left) / dx;
         *v = (projection.tan_bottom - point[1] / depth) / dy;
+        photo_uv(eye, u, v);
         return std::isfinite(*u) && std::isfinite(*v);
     }
 
@@ -3994,6 +4116,7 @@ namespace trlvr
         const Mat4 m = v * p * eye_tail_cached(eye, w.projection,
             w.projection_inv, w.paused_head);
         memcpy(out, m.m, sizeof(m.m));
+        photo_clip(eye, out);
         return true;
     }
 
@@ -4931,6 +5054,7 @@ namespace trlvr
         c.m[3][2] = -n * f / (f - n);
         const Mat4 m = a * b * c;
         memcpy(out, m.m, sizeof(m.m));
+        photo_clip(eye, out);
         return true;
     }
 

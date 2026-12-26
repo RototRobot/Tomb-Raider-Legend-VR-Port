@@ -283,6 +283,7 @@ namespace trlvr
             { L"vr", L"menu_lara_up", L"0" },
             { L"vr", L"menu_model_distance", L"0.75" },
             { L"vr", L"menu_scene_turn", L"0" },
+            { L"vr", L"photo_fov", L"110" },
             { L"vr", L"hide_gameplay_hud", L"0" },
             { L"vr", L"tp_scale_control", L"sliders" },
             { L"vr", L"ui_scale", L"0.6" },
@@ -305,11 +306,14 @@ namespace trlvr
             { L"controls", L"controllers", L"1" },
             { L"controls", L"left_handed", L"0" },
             { L"controls", L"mirror_controls", L"0" },
+            { L"controls", L"weapon_draw", L"auto" },
             { L"controls", L"two_handed_guns", L"1" },
             { L"controls", L"pistol_mode", L"akimbo" },
             { L"controls", L"aim_mode", L"hand" },
             { L"controls", L"turn_mode", L"smooth" },
             { L"controls", L"push_faces_object", L"1" },
+            { L"controls", L"face_ledges", L"1" },
+            { L"controls", L"invert_turn", L"0" },
             { L"controls", L"snap_turn_degrees", L"30" },
             { L"controls", L"smooth_turn_speed", L"120" },
             { L"controls", L"bike_handlebars", L"1" },
@@ -906,6 +910,8 @@ namespace trlvr
             L"; menu_distance (0.4..1, 1 = in the menu's own plane)\r\n"
             L"menu_model_distance = 0.75\r\n"
             L"menu_scene_turn = 0\r\n"
+            L"; How wide the pictures of \"Take a photo\" are, degrees (60..116).\r\n"
+            L"photo_fov = 110\r\n"
             L"; 1 = the main and pause menus in a dark panel with a bronze frame and\r\n"
             L"; a gold highlight. 0 = the game's own look.\r\n"
             L"menu_style = 1\r\n"
@@ -1008,6 +1014,10 @@ namespace trlvr
             L"; buttons and trackpads between hands, for full left-handed play\r\n"
             L"; together with left_handed. Grips stay with their hand.\r\n"
             L"mirror_controls = 0\r\n"
+            L"; First person with gesture controls off: auto = the grip draws the\r\n"
+            L"; guns and they go away 5 seconds after their last use; hold = they\r\n"
+            L"; are out only while the grip is held (or you fire).\r\n"
+            L"weapon_draw = auto\r\n"
             L"; 1 = grip with the free hand near a long gun's front to hold it\r\n"
             L"; two-handed; the gun and aim then pivot toward that hand.\r\n"
             L"two_handed_guns = 1\r\n"
@@ -1025,7 +1035,12 @@ namespace trlvr
             L"; 1 = first person: while Lara holds a crate or cage the view faces\r\n"
             L"; it and the stick does not turn you; looking about stays free.\r\n"
             L"push_faces_object = 1\r\n"
+            L"; 1 = first person with gesture_controls = 0: the view turns to\r\n"
+            L"; the ledge when Lara catches one or goes round its corner.\r\n"
+            L"face_ledges = 1\r\n"
             L"snap_turn_degrees = 30\r\n"
+            L"; 1 = the right stick turns the other way.\r\n"
+            L"invert_turn = 0\r\n"
             L"; Smooth turning speed at full stick, degrees per second\r\n"
             L"; (30 to 360).\r\n"
             L"smooth_turn_speed = 120\r\n"
@@ -1299,6 +1314,12 @@ namespace trlvr
             L"first", L"classic", L"shoulder", L"board" };
         save_setting(L"vr", L"start_view", kNames[view]);
         save_setting(L"vr", L"first_person", view == 0 ? L"1" : L"0");
+    }
+
+    void config_set_draw_auto(bool on)
+    {
+        g_config.draw_auto = on;
+        save_setting(L"controls", L"weapon_draw", on ? L"auto" : L"hold");
     }
 
     void config_set_mirror_controls(bool on)
@@ -1970,6 +1991,9 @@ namespace trlvr
         value = read_float(L"vr", L"menu_model_distance", L"0.75", path);
         g_config.menu_model_distance =
             value >= 0.4f && value <= 1.0f ? value : 0.75f;
+        value = read_float(L"vr", L"photo_fov", L"110", path);
+        g_config.photo_fov =
+            value >= 60.0f && value <= 116.0f ? value : 110.0f;
         value = read_float(L"vr", L"menu_scene_turn", L"0", path);
         g_config.menu_scene_turn =
             value >= -180.0f && value <= 180.0f ? value : 0.0f;
@@ -2081,6 +2105,12 @@ namespace trlvr
             read_bool(L"controls", L"left_handed", false, path);
         g_config.mirror_controls =
             read_bool(L"controls", L"mirror_controls", false, path);
+        {
+            wchar_t draw[32] = {};
+            GetPrivateProfileStringW(L"controls", L"weapon_draw", L"auto",
+                                     draw, 32, path);
+            g_config.draw_auto = _wcsicmp(draw, L"hold") != 0;
+        }
         g_config.two_handed_guns =
             read_bool(L"controls", L"two_handed_guns", true, path);
         {
@@ -2097,8 +2127,12 @@ namespace trlvr
             GetPrivateProfileStringW(L"controls", L"turn_mode", L"smooth",
                                      turn, 32, path);
             g_config.snap_turn = _wcsicmp(turn, L"snap") == 0;
+            g_config.face_ledges =
+                read_bool(L"controls", L"face_ledges", true, path);
             g_config.push_faces_object =
                 read_bool(L"controls", L"push_faces_object", true, path);
+            g_config.invert_turn = read_bool(L"controls", L"invert_turn",
+                                             false, path);
             const float degrees = read_float(L"controls",
                                              L"snap_turn_degrees", L"30",
                                              path);

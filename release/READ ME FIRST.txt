@@ -1,5 +1,5 @@
 ================================================================
-  Tomb Raider: Legend  --  VR mod                    VERSION 1.3.1
+  Tomb Raider: Legend  --  VR mod                    VERSION 1.3.2
 ================================================================
 
 Please report anything that goes wrong (see REPORTING PROBLEMS at the end)
@@ -17,6 +17,25 @@ The original game files are not modified. The mod adds files beside trl.exe,
 and its launcher writes a separate patched copy named trl_vr.exe.
 
 
+NEW IN 1.3.2
+------------
+  * With Gesture controls off, in first person: while Lara hangs on, her
+    hands and legs stay put and only her upper body turns with you. The
+    view turns to a ledge she catches, and follows her round corners
+    ("Face ledges when she grabs them", face_ledges).
+  * While the view faces a crate or cage she is holding, the turn stick
+    moves it sideways too.
+  * Take a photo (System): a wide flat picture in the photos folder next
+    to the game.
+  * Draw guns: Auto or Hold (Gesture controls off). Two-hand grip: Auto,
+    Grip toggle or Grip hold. Invert turning.
+  * The settings panel has the same layout as Tomb Raider: Anniversary VR.
+    Hand and aiming options are at the top of Controls, with Hand
+    collision among them.
+  * Fixed: Lara's shadow did not turn with you on the spot.
+  * Coming from 1.3.1, only d3d9.dll changed.
+
+
 NEW IN 1.3.1
 ------------
   * With Gesture controls off, in first person: Lara's own hands grip the
@@ -28,7 +47,8 @@ NEW IN 1.3.1
   * With Gesture controls off, the holstered pistols and the gear on her
     belt stay on the body you see when you walk sideways.
   * Reverb G2 with the Oasis driver: the left menu button pauses (hold:
-    settings panel), the right one opens the PDA (hold: recentre).
+    settings panel), the right one opens the PDA (hold: recentre). Only
+    with vr_runtime = openvr: SteamVR's OpenXR does not pass them on.
   * Fixed: Lara crouched by herself after hand calibration or holster
     setup.
   * The over-the-shoulder zone for the long gun no longer reaches as far
