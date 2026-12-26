@@ -18,6 +18,7 @@ SETTINGS PANEL (1.1.0)
 ----------------------
 Reverb G2, WMR, Index   Hold both sticks in for 0.6 s
 Oculus Touch            Hold the left menu button (a tap pauses)
+Reverb G2 (Oasis)       Hold the left menu button too (a tap pauses)
 Keyboard                Insert
 In the panel: point with your main hand and pull the trigger, or left stick
 moves, A selects, B goes back, right stick scrolls. The same gesture closes
@@ -33,6 +34,11 @@ Left stick short click      Gear menu: push the stick towards an item
                             in menus: back (Escape)
 Left stick double click     Recenter the VR view
 Left stick long click       Pause (Escape); Oculus Touch: left menu button
+Left menu button            Pause (Escape); hold: settings panel
+Right menu button           Reverb G2: PDA (Tab); hold: recenter the VR view
+                            (On the G2 the menu buttons need the Oasis
+                            driver; Microsoft's keeps them for SteamVR's
+                            dashboard. The stick shortcuts always work.)
 
 Right stick                 Turn the camera (mouse movement)
 Right stick short click     Switch weapons (End)

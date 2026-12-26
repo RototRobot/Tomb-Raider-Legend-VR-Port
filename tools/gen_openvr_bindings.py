@@ -25,8 +25,10 @@ OPTIONAL = {'trackpad', 'menu', 'trigger_touch', 'thumb_touch', 'primary',
 CONTROLLERS = {
     'hpmotioncontroller': {
         'desc': 'HP Reverb G2 controllers',
-        'buttons': {'left': {'x': 'primary', 'y': 'secondary'},
-                    'right': {'a': 'primary', 'b': 'secondary'}},
+        'buttons': {'left': {'x': 'primary', 'y': 'secondary',
+                             'application_menu': 'menu'},
+                    'right': {'a': 'primary', 'b': 'secondary',
+                              'application_menu': 'menu'}},
     },
     'oculus_touch': {
         'desc': 'Oculus / Meta Touch controllers',

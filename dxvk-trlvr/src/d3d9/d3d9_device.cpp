@@ -2505,6 +2505,13 @@ namespace dxvk {
         case D3DRS_POINTSIZE: {
           const uint32_t vendorId = m_adapter->GetVendorId();
 
+          // TRL VR: the RESZ depth copy on every vendor, not only AMD; the
+          // mod's ambient occlusion reads the scene depth through it.
+          if (unlikely(Value == 0x7fa05000u)) {
+            ResolveZ();
+            break;
+          }
+
           // AMD's driver hack for ATOC, RESZ, INST and CENT (also supported on Nvidia)
           if (likely(vendorId != intelVendorId)) {
             // ATOC (AMD specific)

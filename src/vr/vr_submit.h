@@ -43,6 +43,10 @@ namespace trlvr
     // The next draw is the menu's first this frame and the scene behind its
     // panels is still to be blurred ([vr] menu_blur).
     bool vr_submit_wants_menu_blur();
+    // The outfit screen's preview Lara is being drawn with her stencil mark
+    // (kMenuModelStencil); the marks are cleared at the end of the frame.
+    void vr_submit_note_menu_model(IDirect3DDevice9* device);
+    bool vr_submit_menu_model_marked();
 
     // Default-pool targets the submit path owns; released before a device
     // Reset (which fails while any exist) and re-made on demand.

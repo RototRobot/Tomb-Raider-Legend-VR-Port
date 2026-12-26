@@ -42,6 +42,8 @@ namespace trlvr
     // Cumulative right-stick yaw for first-person. The camera owns this angle
     // directly so Lara's movement and jump steering cannot turn the view.
     float vr_input_first_person_turn();
+    // Reverb G2: the right controller has a menu button for the game too.
+    bool vr_input_two_menu_buttons();
 
     // Latched gameplay movement intent in headset-local coordinates. Matches
     // the W/A/S/D keys sent to retail movement, including diagonals.

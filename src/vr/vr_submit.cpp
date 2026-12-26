@@ -12,6 +12,7 @@
 #include "menu_theme.h"
 #include "menu_panel.h"
 #include "sharpen.h"
+#include "ambient_occlusion.h"
 #include "../proxy/overlay.h"
 
 #include "../common/config.h"
@@ -1681,6 +1682,63 @@ namespace trlvr
         void platform_bind();
         void platform_release();
 
+        // The surfaces the preview Lara was marked on this frame.
+        IDirect3DSurface9* g_model_marked_target = nullptr;
+        IDirect3DSurface9* g_model_marked_depth = nullptr;
+        void menu_model_marks_release()
+        {
+            if (g_model_marked_target)
+                g_model_marked_target->Release();
+            if (g_model_marked_depth)
+                g_model_marked_depth->Release();
+            g_model_marked_target = g_model_marked_depth = nullptr;
+        }
+
+        // End of the frame, the menu is drawn: the marks are wiped.
+        void menu_model_marks_clear()
+        {
+            if (!g_model_marked_depth)
+                return;
+            IDirect3DSurface9* target = nullptr;
+            IDirect3DSurface9* depth = nullptr;
+            D3DVIEWPORT9 viewport{};
+            D3DSURFACE_DESC desc{};
+            g_device->GetViewport(&viewport);
+            g_device->GetRenderTarget(0, &target);
+            g_device->GetDepthStencilSurface(&depth);
+            if (target &&
+                SUCCEEDED(g_model_marked_target->GetDesc(&desc)) &&
+                SUCCEEDED(g_device->SetRenderTarget(0, g_model_marked_target)))
+            {
+                g_device->SetDepthStencilSurface(g_model_marked_depth);
+                const D3DVIEWPORT9 whole = { 0, 0, desc.Width, desc.Height,
+                                             0.0f, 1.0f };
+                g_device->SetViewport(&whole);
+                DWORD scissor = FALSE;
+                g_device->GetRenderState(D3DRS_SCISSORTESTENABLE, &scissor);
+                g_device->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+                const HRESULT hr = g_device->Clear(0, nullptr,
+                    D3DCLEAR_STENCIL, 0, 1.0f, 0);
+                g_device->SetRenderState(D3DRS_SCISSORTESTENABLE, scissor);
+                g_device->SetRenderTarget(0, target);
+                g_device->SetDepthStencilSurface(depth);
+                g_device->SetViewport(&viewport);
+                static bool reported = false;
+                if (!reported)
+                {
+                    reported = true;
+                    log("menu: preview model kept in front of the menu "
+                        "(%ux%u, marks cleared 0x%08lX)", desc.Width,
+                        desc.Height, hr);
+                }
+            }
+            if (target)
+                target->Release();
+            if (depth)
+                depth->Release();
+            menu_model_marks_release();
+        }
+
         void draw_menu_platform()
         {
             if (g_platform_drawn || !g_device || !stereo_same_frame_active() ||
@@ -1766,7 +1824,8 @@ namespace trlvr
                 { D3DRS_TWOSIDEDSTENCILMODE, FALSE },
                 { D3DRS_STENCILFUNC, D3DCMP_NOTEQUAL },
                 { D3DRS_STENCILREF, kTheatreHandStencil },
-                { D3DRS_STENCILMASK, 0xFF }, { D3DRS_STENCILWRITEMASK, 0 },
+                // Nor over the preview's (kMenuModelStencil).
+                { D3DRS_STENCILMASK, 0x7F }, { D3DRS_STENCILWRITEMASK, 0 },
                 { D3DRS_DEPTHBIAS, 0 }, { D3DRS_SLOPESCALEDEPTHBIAS, 0 },
                 { D3DRS_COLORWRITEENABLE, 0x0F },
                 { D3DRS_FILLMODE, D3DFILL_SOLID },
@@ -1814,7 +1873,7 @@ namespace trlvr
                 if (FAILED(drawn))
                     hr = drawn;
             }
-            if (stencil)
+            if (stencil && !g_model_marked_depth)
             {
                 // Her marks must not last into the next frame.
                 const D3DVIEWPORT9 whole = { 0, 0, desc.Width, desc.Height,
@@ -2037,6 +2096,20 @@ namespace trlvr
                 { D3DRS_ZENABLE, FALSE }, { D3DRS_ZWRITEENABLE, FALSE } };
             for (const auto& s : states)
                 g_device->SetRenderState(s.name, s.value);
+            if (g_model_marked_depth)
+            {
+                // Round the outfit screen's preview Lara, not over her.
+                const struct { D3DRENDERSTATETYPE name; DWORD value; }
+                    round_her[] = {
+                    { D3DRS_STENCILENABLE, TRUE },
+                    { D3DRS_TWOSIDEDSTENCILMODE, FALSE },
+                    { D3DRS_STENCILFUNC, D3DCMP_NOTEQUAL },
+                    { D3DRS_STENCILREF, kMenuModelStencil },
+                    { D3DRS_STENCILMASK, 0xFF },
+                    { D3DRS_STENCILWRITEMASK, 0 } };
+                for (const auto& s : round_her)
+                    g_device->SetRenderState(s.name, s.value);
+            }
             const struct { D3DTEXTURESTAGESTATETYPE name; DWORD value; }
                 stage[] = {
                 { D3DTSS_COLOROP, D3DTOP_SELECTARG1 },
@@ -2098,6 +2171,41 @@ namespace trlvr
                     "0x%08lX)", count, eye_width, desc.Height,
                     blurred ? "copied" : "NOT copied", hr);
             }
+        }
+
+        // Ambient occlusion on the finished scene, once a frame, before the
+        // interface, the table's dark room and the menu platform.
+        bool g_ao_drawn = false;
+        void draw_ambient_occlusion()
+        {
+            const Config& c = config();
+            if (g_ao_drawn || !g_device || !stereo_same_frame_active() ||
+                c.ambient_occlusion <= 0.0f || ui_loading_screen_active())
+                return;
+            IDirect3DSurface9* surface = nullptr;
+            if (FAILED(g_device->GetRenderTarget(0, &surface)) || !surface)
+                return;
+            D3DSURFACE_DESC desc{};
+            const bool sized = SUCCEEDED(surface->GetDesc(&desc)) &&
+                stereo_eye_width() && desc.Width == 2 * stereo_eye_width() &&
+                desc.Height == stereo_eye_height();
+            surface->Release();
+            if (!sized)
+                return;
+            g_ao_drawn = true;
+            float clip[2][4][4];
+            float min_z = 0.0f, max_z = 1.0f;
+            // No world drawn this frame: a movie or a flat screen.
+            if (!vr_world_viewport_depth(&min_z, &max_z) ||
+                !vr_world_clip_matrix(EyeLeft, clip[0]) ||
+                !vr_world_clip_matrix(EyeRight, clip[1]))
+                return;
+            AoSettings s;
+            s.strength = c.ambient_occlusion;
+            s.radius = c.ambient_occlusion_radius;
+            s.show_only = c.ambient_occlusion_show;
+            // Lara's own scale, whatever size the world is shown at.
+            ao_draw(g_device, clip, min_z, max_z, 291.0f, s);
         }
 
         void draw_diorama(IDirect3DSurface9* target)
@@ -6971,8 +7079,10 @@ namespace trlvr
 
     void vr_submit_release_targets()
     {
+        menu_model_marks_release();
         imgui_release();
         sharpen_release();
+        ao_release();
         pouch_meshes_release();
         blur_release();
         if (g_resolve)
@@ -7271,6 +7381,9 @@ namespace trlvr
     void vr_submit_note_draw()
     {
         InterlockedIncrement(&g_perf_draws);
+        if (!g_ao_drawn && config().ambient_occlusion > 0.0f &&
+            ui_drawing_interface() && !ui_drawing_world_marker())
+            draw_ambient_occlusion();
         // Theatre: the surround goes in before the first interface draw,
         // when both eyes' scene is finished, so subtitles and menus stay
         // on top of it.
@@ -7284,6 +7397,20 @@ namespace trlvr
             draw_menu_platform();
         if (vr_submit_wants_menu_blur())
             draw_menu_blur();
+    }
+
+    void vr_submit_note_menu_model(IDirect3DDevice9* device)
+    {
+        if (g_model_marked_depth || !device || device != g_device)
+            return;
+        if (FAILED(device->GetRenderTarget(0, &g_model_marked_target)) ||
+            FAILED(device->GetDepthStencilSurface(&g_model_marked_depth)))
+            menu_model_marks_release();
+    }
+
+    bool vr_submit_menu_model_marked()
+    {
+        return g_model_marked_depth != nullptr;
     }
 
     bool vr_submit_wants_menu_blur()
@@ -7333,6 +7460,7 @@ namespace trlvr
         hud_capture_frame();
         ui_space_frame();
         camera_core_position_restore();
+        menu_model_marks_clear();
         if (!g_ready || !back_buffer)
             return;
 
@@ -7359,7 +7487,14 @@ namespace trlvr
         // from the same instant.
         if (stereo_same_frame_active())
         {
-            // No interface draw this frame: the surround goes on here.
+            // No interface draw this frame: these go on here.
+            draw_ambient_occlusion();
+            g_ao_drawn = false;
+            if (config().ambient_occlusion <= 0.0f)
+                ao_release();
+            // Counted afresh each frame: a level's old near plane must not
+            // outvote the one in use.
+            vr_world_depth_kinds_reset();
             draw_theatre_surround(back_buffer);
             g_theatre_drawn = false;
             g_diorama_drawn = false;

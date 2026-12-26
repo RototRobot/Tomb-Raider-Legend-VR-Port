@@ -1,5 +1,5 @@
 ================================================================
-  Tomb Raider: Legend  --  VR mod                    VERSION 1.3.0
+  Tomb Raider: Legend  --  VR mod                    VERSION 1.3.1
 ================================================================
 
 Please report anything that goes wrong (see REPORTING PROBLEMS at the end)
@@ -15,6 +15,31 @@ WHAT YOU NEED
 
 The original game files are not modified. The mod adds files beside trl.exe,
 and its launcher writes a separate patched copy named trl_vr.exe.
+
+
+NEW IN 1.3.1
+------------
+  * With Gesture controls off, in first person: Lara's own hands grip the
+    ledge, bar, ladder, vine, chain, rope or crate she is holding. Your
+    tracked hands come back when she lets go.
+  * First person: the view faces a crate or cage while Lara moves it, and
+    the stick does not turn you; you can still look around. Settings panel,
+    "Face crates while moving them" (push_faces_object), on by default.
+  * With Gesture controls off, the holstered pistols and the gear on her
+    belt stay on the body you see when you walk sideways.
+  * Reverb G2 with the Oasis driver: the left menu button pauses (hold:
+    settings panel), the right one opens the PDA (hold: recentre).
+  * Fixed: Lara crouched by herself after hand calibration or holster
+    setup.
+  * The over-the-shoulder zone for the long gun no longer reaches as far
+    down the chest, and gear you placed on the chest wins over it.
+  * Optional ambient occlusion: soft shading in corners and where things
+    touch (System > Picture). Off by default; it costs some GPU time.
+  * Fixed: the outfit screen's second Lara followed your head. She now
+    stands still in front of the menu.
+  * Fixed: models could be drawn with wrong colours or textures, most
+    visibly on the outfit screen.
+  * d3d9_dxvk.dll changed too: copy it along with d3d9.dll.
 
 
 NEW IN 1.3.0

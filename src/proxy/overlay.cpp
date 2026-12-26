@@ -9,6 +9,7 @@
 #include "../vr/vr_backend.h"
 #include "../vr/tr7_menu_hook.h"
 #include "../vr/camera_head.h"
+#include "../vr/vr_input.h"
 #include "../vr/ui_space.h"
 #include "../vr/reflection_stereo.h"
 #include "../vr/water_stereo.h"
@@ -833,6 +834,11 @@ namespace trlvr
                 slider("Lara up / down", &c.menu_lara_up, -1.5f, 1.5f,
                        "%.2f m", L"vr", L"menu_lara_up",
                        "Raises or lowers her if her feet miss the floor.");
+                slider("Outfit preview distance", &c.menu_model_distance,
+                       0.4f, 1.0f, "%.2f", L"vr", L"menu_model_distance",
+                       "How far the outfit screen's preview Lara stands, as "
+                       "a share of the menu's distance. She keeps her place "
+                       "and size against the menu.");
                 slider("Scenery turn", &c.menu_scene_turn, -180.0f, 180.0f,
                        "%.0f deg", L"vr", L"menu_scene_turn",
                        "Turns the scenery round you, to centre the "
@@ -2192,6 +2198,11 @@ namespace trlvr
                 slider("Turn speed", &c.smooth_turn_speed, 30.0f, 360.0f,
                        "%.0f deg/s", L"controls", L"smooth_turn_speed",
                        "At full stick.");
+            toggle("Face crates while moving them", &c.push_faces_object,
+                   L"controls", L"push_faces_object",
+                   "First person: while Lara holds a crate or cage you face "
+                   "it and the stick does not turn you. You can still look "
+                   "around. Off: the stick turns you as usual.");
             int vignette = c.comfort_vignette;
             if (ImGui::Combo("Comfort vignette", &vignette,
                              "Off\0Jumps and rolls\0All movement\0"))
@@ -2212,7 +2223,8 @@ namespace trlvr
         // vr_input.cpp.
         enum BindInput
         {
-            BindLeftStick, BindLeftClick, BindMenu, BindX, BindY,
+            BindLeftStick, BindLeftClick, BindMenu, BindMenuRight,
+            BindX, BindY,
             BindLeftTrigger, BindLeftGrip,
             BindRightStick, BindRightClick, BindA, BindB,
             BindRightTrigger, BindRightGrip,
@@ -2262,6 +2274,10 @@ namespace trlvr
             else
                 snprintf(t, sizeof(t), "Pause.");
             set_binding(out[BindMenu], "Menu (left)", "Pause", t);
+            const bool two = vr_input_two_menu_buttons();
+            set_binding(out[BindMenuRight], "Menu (right)",
+                        two ? "PDA. Hold: recentre" : "",
+                        two ? "PDA. Hold: recentre." : "");
 
             if (alt && !ifp)
                 set_binding(out[BindX], "X", "Recentre. 2x: PDA",
@@ -2507,7 +2523,9 @@ namespace trlvr
                     { low_button, b[hand == 0 ? BindX : BindA].brief },
                     { stick, b[hand == 0 ? BindLeftStick : BindRightStick].brief },
                     { stick, b[hand == 0 ? BindLeftClick : BindRightClick].brief },
-                    { small_button, hand == 0 ? b[BindMenu].brief : "System" },
+                    { small_button, hand == 0 ? b[BindMenu].brief
+                        : b[BindMenuRight].brief[0] ? b[BindMenuRight].brief
+                                                    : "System" },
                     { ImVec2((g0.x + g1.x) * 0.5f, (g0.y + g1.y) * 0.5f),
                       b[hand == 0 ? BindLeftGrip : BindRightGrip].brief },
                 };
@@ -2570,7 +2588,8 @@ namespace trlvr
             ImGui::TextWrapped("Meta Quest 3 (Touch Plus). Other controllers "
                                "differ: without a menu button, pause is a "
                                "long left stick press and both sticks held "
-                               "open this menu.");
+                               "open this menu (those work on the Reverb G2 "
+                               "too, if its driver keeps the menu buttons).");
             ImGui::PopStyleColor();
             draw_controllers(b);
             if (ImGui::BeginTable("##bindings", 2,
@@ -2938,7 +2957,7 @@ namespace trlvr
                                    "selects, B goes back, right stick scrolls. "
                                    "On a slider: A, then left/right (hold LB / "
                                    "RB for slower / faster), then A. The menu "
-                                   "button closes this (Reverb G2, WMR, Index: "
+                                   "button closes this (WMR, Index: "
                                    "hold both sticks in).");
             if (ImGui::Button("Recentre"))
                 vr_reset_view();
@@ -3066,6 +3085,20 @@ namespace trlvr
                        "Contrast-adaptive sharpening (AMD CAS) on the headset "
                        "image: soft areas are sharpened more than edges, so it "
                        "adds little halo or shimmer. 0 = off.");
+                slider("Ambient occlusion", &c.ambient_occlusion, 0.0f, 1.0f,
+                       "%.2f", L"vr", L"ambient_occlusion",
+                       "Soft shading in corners, cracks and where things "
+                       "touch the ground. Costs graphics card time. 0 = off.");
+                if (c.ambient_occlusion > 0.0f)
+                {
+                    slider("Occlusion reach", &c.ambient_occlusion_radius,
+                           0.1f, 1.5f, "%.2f m", L"vr",
+                           L"ambient_occlusion_radius",
+                           "How far from a corner the shading spreads.");
+                    toggle("Show the shading only", &c.ambient_occlusion_show,
+                          L"vr", L"ambient_occlusion_show",
+                          "Test view: the shading alone, on white.");
+                }
                 slider("Saturation", &c.picture_saturation, 0.0f, 2.0f,
                        "%.2f", L"vr", L"picture_saturation",
                        "Colour strength of the headset image. 1 = as the "

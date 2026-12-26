@@ -310,12 +310,12 @@ namespace trlvr
             // dark room (vr_submit) is drawn everywhere else -- a depth
             // test there also let near world geometry through the black.
             // Only with a stencil in the depth buffer.
-            static const D3DRENDERSTATETYPE kStencilStates[8] = {
+            static const D3DRENDERSTATETYPE kStencilStates[9] = {
                 D3DRS_STENCILENABLE, D3DRS_STENCILFUNC, D3DRS_STENCILREF,
                 D3DRS_STENCILWRITEMASK, D3DRS_STENCILPASS,
                 D3DRS_STENCILFAIL, D3DRS_STENCILZFAIL,
-                D3DRS_TWOSIDEDSTENCILMODE };
-            DWORD saved_stencil[8]{};
+                D3DRS_TWOSIDEDSTENCILMODE, D3DRS_STENCILMASK };
+            DWORD saved_stencil[9]{};
             bool restore_stencil = false;
             // Diorama: the controller hands are drawn in front of everything
             // (see below), by depth range, not by switching the depth test
@@ -323,7 +323,24 @@ namespace trlvr
             bool hands_in_front = false;
             // 5: the main menu's Lara, in front of the platform (camera_head).
             const int gpu_hand = camera_first_person_current_gpu_hand();
-            if ((vr_dark_room_active() ||
+            // 6: the outfit screen's preview Lara, in front of the menu.
+            if (menu_overlay && ui_drawing_interface() &&
+                vr_submit_menu_model_marked())
+            {
+                // She stands nearer than the menu's panel, which is drawn
+                // after her without a depth test: it goes round her.
+                for (int s = 0; s < 9; ++s)
+                    _device->GetRenderState(kStencilStates[s],
+                                            &saved_stencil[s]);
+                _device->SetRenderState(D3DRS_STENCILENABLE, TRUE);
+                _device->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_NOTEQUAL);
+                _device->SetRenderState(D3DRS_STENCILREF, kMenuModelStencil);
+                _device->SetRenderState(D3DRS_STENCILMASK, 0xFF);
+                _device->SetRenderState(D3DRS_STENCILWRITEMASK, 0);
+                _device->SetRenderState(D3DRS_TWOSIDEDSTENCILMODE, FALSE);
+                restore_stencil = true;
+            }
+            else if ((vr_dark_room_active() || gpu_hand == 6 ||
                  (gpu_hand == 5 && vr_menu_platform_active())) &&
                 !camera_first_person_active())
             {
@@ -331,7 +348,8 @@ namespace trlvr
                 D3DSURFACE_DESC depth_desc{};
                 // 4: Lara carried in the diorama (camera_head).
                 const bool stencil = (gpu_hand == 2 || gpu_hand == 3 ||
-                                      gpu_hand == 4 || gpu_hand == 5) &&
+                                      gpu_hand == 4 || gpu_hand == 5 ||
+                                      gpu_hand == 6) &&
                     SUCCEEDED(_device->GetDepthStencilSurface(&depth)) &&
                     depth && SUCCEEDED(depth->GetDesc(&depth_desc)) &&
                     (depth_desc.Format == D3DFMT_D24S8 ||
@@ -342,14 +360,18 @@ namespace trlvr
                     depth->Release();
                 if (stencil)
                 {
-                    for (int s = 0; s < 8; ++s)
+                    if (gpu_hand == 6)
+                        vr_submit_note_menu_model(_device);
+                    for (int s = 0; s < 9; ++s)
                         _device->GetRenderState(kStencilStates[s],
                                                 &saved_stencil[s]);
                     _device->SetRenderState(D3DRS_STENCILENABLE, TRUE);
                     _device->SetRenderState(D3DRS_STENCILFUNC,
                                             D3DCMP_ALWAYS);
                     _device->SetRenderState(D3DRS_STENCILREF,
-                                            kTheatreHandStencil);
+                                            gpu_hand == 6
+                                                ? kMenuModelStencil
+                                                : kTheatreHandStencil);
                     _device->SetRenderState(D3DRS_STENCILWRITEMASK, 0xFF);
                     _device->SetRenderState(D3DRS_STENCILPASS,
                                             D3DSTENCILOP_REPLACE);
@@ -372,7 +394,7 @@ namespace trlvr
                     // The main menu's Lara too: a plant of the jungle scene
                     // in front of her new place hid part of her leg (user
                     // 2026-12-24). The platform covers such things.
-                    hands_in_front = vr_diorama_active() ||
+                    hands_in_front = vr_diorama_active() || gpu_hand == 6 ||
                         (gpu_hand == 5 && !config().menu_platform_scenery);
                 }
             }
@@ -381,7 +403,7 @@ namespace trlvr
             {
                 stereo_cut_end(_device);
                 if (restore_stencil)
-                    for (int s = 0; s < 8; ++s)
+                    for (int s = 0; s < 9; ++s)
                         _device->SetRenderState(kStencilStates[s],
                                                 saved_stencil[s]);
                 if (restore_clip_planes)

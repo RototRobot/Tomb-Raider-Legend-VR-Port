@@ -176,7 +176,10 @@ namespace dxvk {
         && a.offset     == b.offset;
     }
 
-    for (uint32_t i = 0; i < viDivisorInfo.vertexBindingDivisorCount; i++) {
+    // TRL VR: "&& eq" was missing, so any layout with a divisor (every
+    // fixed-function draw) matched any other with the same counts. Only shows
+    // with MSVC, whose unordered_map does not compare hashes first.
+    for (uint32_t i = 0; i < viDivisorInfo.vertexBindingDivisorCount && eq; i++) {
       const auto& a = viDivisors[i];
       const auto& b = other.viDivisors[i];
 

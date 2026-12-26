@@ -202,6 +202,10 @@ namespace trlvr
     // Once per frame: Lara and the title camera where [vr] menu_layout puts
     // them, by editing the title scene's own table.
     void vr_menu_layout_frame();
+    // The still camera a menu item at depth z is placed from, instead of the
+    // head's. False when no main menu hangs in the room.
+    bool vr_menu_model_camera(float z, float camera_to_world[16],
+                              float* projection_distance);
 
     // Latest tracked controller transform relative to the HMD, in engine
     // coordinates and units. This is intentionally independent of the game
@@ -383,6 +387,9 @@ namespace trlvr
     // game's own water marks the stencil with the high bit set too (user
     // screenshots 2026-10-10: ground behind water showed through).
     const unsigned kTheatreHandStencil = 0x5A;
+    // The outfit screen's preview Lara: the menu and its blur skip these
+    // pixels. The platform skips them too (its test leaves out the top bit).
+    const unsigned kMenuModelStencil = kTheatreHandStencil | 0x80;
     // Head frame (game units) -> this eye's D3D clip space, row vectors:
     // the headset's own frustum, for drawing with fixed-function clipping.
     bool vr_head_clip_matrix(Eye eye, float out[4][4]);

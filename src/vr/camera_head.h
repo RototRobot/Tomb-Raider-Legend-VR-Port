@@ -217,6 +217,8 @@ namespace trlvr
     // True only during the retail LedgeClimb pull-up animation, after the
     // hanging state has released the tracked hand anchors.
     bool camera_first_person_ledge_climbing();
+    // She holds a crate and the view is locked to it: no stick turning.
+    bool camera_first_person_push_locked();
     bool camera_first_person_vine_climbing();
     // First-person Lara's height (instance position z, metres), for the
     // vine stroke log. False when not available.

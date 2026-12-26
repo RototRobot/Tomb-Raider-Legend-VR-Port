@@ -114,6 +114,8 @@ namespace
 #include "menu_panel_tests.inc"
 #include "../vr/gyro_aim.h"
 #include "gyro_aim_tests.inc"
+#include "../vr/ambient_occlusion_math.h"
+#include "ambient_occlusion_tests.inc"
 #include "finger_input_tests.inc"
 
 static void test_go_go_reach()
@@ -167,6 +169,7 @@ int main()
     test_menu_platform();
     test_menu_theme();
     test_gyro_aim();
+    test_ambient_occlusion();
     test_finger_input();
     test_go_go_reach();
     printf("  %d god-mode checks run quietly\n\n", g_quiet_checks);

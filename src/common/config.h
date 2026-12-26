@@ -217,6 +217,11 @@ namespace trlvr
         float picture_contrast = 1.0f;
         // CAS sharpening of the headset image, 0 (off) .. 1.
         float sharpening = 0.0f;
+        // Screen space ambient occlusion: strength 0 (off) .. 1, reach in
+        // metres, and a test view of the shading alone.
+        float ambient_occlusion = 0.0f;
+        float ambient_occlusion_radius = 0.5f;
+        bool ambient_occlusion_show = false;
         // Saturation (0 .. 2, 1 = unchanged) and fake HDR (local tone
         // mapping, 0 off .. 1) of the headset image (from Anniversary).
         float picture_saturation = 1.0f;
@@ -554,6 +559,7 @@ namespace trlvr
         float menu_lara_side = 30.0f;
         float menu_lara_turn = 0.0f;
         float menu_lara_up = 0.0f;
+        float menu_model_distance = 0.75f;  // outfit preview, share of menu_distance
         float menu_scene_turn = 0.0f;
         // Hide the gameplay HUD (health, ammo, prompts) outright instead of
         // letting it fade. World markers and the binocular view stay.
@@ -673,6 +679,7 @@ namespace trlvr
         // First-person turning on the right stick: smooth (false) or snap
         // turns of snap_turn_degrees.
         bool snap_turn = false;
+        bool push_faces_object = true;  // the view faces a crate being moved
         float snap_turn_degrees = 30.0f;
         // Smooth turning speed at full stick, degrees per second.
         float smooth_turn_speed = 120.0f;

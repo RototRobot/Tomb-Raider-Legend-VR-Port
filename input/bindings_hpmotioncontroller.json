@@ -54,6 +54,15 @@
           }
         },
         {
+          "path": "/user/hand/left/input/application_menu",
+          "mode": "button",
+          "inputs": {
+            "click": {
+              "output": "/actions/trlvr/in/menu_left"
+            }
+          }
+        },
+        {
           "path": "/user/hand/right/input/joystick",
           "mode": "joystick",
           "inputs": {
@@ -98,6 +107,15 @@
           "inputs": {
             "click": {
               "output": "/actions/trlvr/in/secondary_right"
+            }
+          }
+        },
+        {
+          "path": "/user/hand/right/input/application_menu",
+          "mode": "button",
+          "inputs": {
+            "click": {
+              "output": "/actions/trlvr/in/menu_right"
             }
           }
         }

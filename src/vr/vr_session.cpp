@@ -1508,8 +1508,11 @@ namespace trlvr
         return true;
     }
 
+    static void menu_model_camera_frame();
+
     void vr_menu_layout_frame()
     {
+        menu_model_camera_frame();
         static TitlePlaces original{}, written{};
         static bool latched = false;
         static float settings[6]{};
@@ -1596,6 +1599,99 @@ namespace trlvr
                 original.camera[0], original.camera[1], original.camera[2],
                 original.camera_yaw * 57.2957795f,
                 want.camera_yaw * 57.2957795f);
+    }
+
+    // The camera the menu's 3D items (the outfit screen's preview Lara) are
+    // placed from. The game hangs them in front of the main camera, which in
+    // VR is the head, so she followed the gaze (user 2026-12-24). This one
+    // stands still in the title scene, square to the menu panel.
+    struct MenuModelCamera
+    {
+        bool valid = false;
+        float centre[3]{};              // the picture's middle, world
+        float axis[3][3]{};             // right, down, away from the player
+        float half_w = 0.0f;            // the 4:3 picture's, world units
+    };
+    static MenuModelCamera g_menu_model_camera;
+
+    static void menu_model_camera_frame()
+    {
+        static int off = 0;
+        MenuModelCamera& c = g_menu_model_camera;
+        const GameMenuPanel& p = g_menu_panel;
+        if (!main_menu_up() || p.cursor_half_w <= 0.0f)
+        {
+            c.valid = false;
+            return;
+        }
+        // A little in front of the panel, on the same lines of sight and
+        // sized to match, so she is not inside or behind the title's Lara.
+        const float near_by = config().menu_model_distance;
+        float middle[3], ends[3][3];
+        const float* r = p.pose.right;
+        const float* u = p.pose.up;
+        const float away[3] = { u[1] * r[2] - u[2] * r[1],
+                                u[2] * r[0] - u[0] * r[2],
+                                u[0] * r[1] - u[1] * r[0] };
+        for (int k = 0; k < 3; ++k)
+        {
+            middle[k] = p.head[k] + near_by * (p.pose.centre[k] - p.head[k]);
+            ends[0][k] = middle[k] + r[k];
+            ends[1][k] = middle[k] - u[k];
+            ends[2][k] = middle[k] + away[k];
+        }
+        MenuModelCamera want{};
+        if (!tracking_to_world(middle, want.centre))
+            return;
+        const float s = tune_world_scale() * tune_move_scale();
+        for (int a = 0; a < 3; ++a)
+        {
+            float end[3];
+            if (!tracking_to_world(ends[a], end))
+                return;
+            for (int k = 0; k < 3; ++k)
+                want.axis[a][k] = (end[k] - want.centre[k]) / s;
+        }
+        want.half_w = near_by * p.cursor_half_w * s;
+        want.valid = true;
+        // Held still against the tracking's small errors, like the title's
+        // Lara (vr_menu_layout_frame).
+        float moved = 0.0f, turned = 0.0f;
+        for (int k = 0; k < 3; ++k)
+        {
+            const float d = want.centre[k] - c.centre[k];
+            const float t = want.axis[2][k] - c.axis[2][k];
+            moved += d * d;
+            turned += t * t;
+        }
+        off = sqrtf(moved) > 0.03f * s || turned > 0.025f * 0.025f ||
+              fabsf(want.half_w - c.half_w) > 0.005f * c.half_w ? off + 1 : 0;
+        if (c.valid && off < 5)
+            return;
+        off = 0;
+        c = want;
+    }
+
+    // The game's view for its menu items is 512 x 384 at the projection
+    // distance: x = (u * 512 - 256) * z / distance. With this distance and
+    // origin an item at depth z lands on the picture at its place and size.
+    bool vr_menu_model_camera(float z, float camera_to_world[16],
+                              float* projection_distance)
+    {
+        const MenuModelCamera& c = g_menu_model_camera;
+        if (!c.valid || !main_menu_up() || !(z > 1.0f) || c.half_w <= 0.0f)
+            return false;
+        for (int a = 0; a < 3; ++a)
+        {
+            for (int k = 0; k < 3; ++k)
+                camera_to_world[a * 4 + k] = c.axis[a][k];
+            camera_to_world[a * 4 + 3] = 0.0f;
+        }
+        for (int k = 0; k < 3; ++k)
+            camera_to_world[12 + k] = c.centre[k] - z * c.axis[2][k];
+        camera_to_world[15] = 1.0f;
+        *projection_distance = 256.0f * z / c.half_w;
+        return true;
     }
 
     // Where the game puts Lara on the title screen, from the head: for

@@ -48,6 +48,8 @@ namespace trlvr
             { L"vr", L"picture_contrast", L"1" },
             { L"vr", L"picture_follow_game", L"1" },
             { L"vr", L"sharpening", L"0" },
+            { L"vr", L"ambient_occlusion", L"0" },
+            { L"vr", L"ambient_occlusion_radius", L"0.5" },
             { L"vr", L"picture_saturation", L"1" },
             { L"vr", L"picture_fake_hdr", L"0" },
             { L"vr", L"picture_temperature", L"0" },
@@ -279,6 +281,7 @@ namespace trlvr
             { L"vr", L"menu_lara_side", L"30" },
             { L"vr", L"menu_lara_turn", L"0" },
             { L"vr", L"menu_lara_up", L"0" },
+            { L"vr", L"menu_model_distance", L"0.75" },
             { L"vr", L"menu_scene_turn", L"0" },
             { L"vr", L"hide_gameplay_hud", L"0" },
             { L"vr", L"tp_scale_control", L"sliders" },
@@ -306,6 +309,7 @@ namespace trlvr
             { L"controls", L"pistol_mode", L"akimbo" },
             { L"controls", L"aim_mode", L"hand" },
             { L"controls", L"turn_mode", L"smooth" },
+            { L"controls", L"push_faces_object", L"1" },
             { L"controls", L"snap_turn_degrees", L"30" },
             { L"controls", L"smooth_turn_speed", L"120" },
             { L"controls", L"bike_handlebars", L"1" },
@@ -898,6 +902,9 @@ namespace trlvr
             L"menu_lara_side = 30\r\n"
             L"menu_lara_turn = 0\r\n"
             L"menu_lara_up = 0\r\n"
+            L"; the outfit screen's preview Lara: her distance as a share of\r\n"
+            L"; menu_distance (0.4..1, 1 = in the menu's own plane)\r\n"
+            L"menu_model_distance = 0.75\r\n"
             L"menu_scene_turn = 0\r\n"
             L"; 1 = the main and pause menus in a dark panel with a bronze frame and\r\n"
             L"; a gold highlight. 0 = the game's own look.\r\n"
@@ -1015,6 +1022,9 @@ namespace trlvr
             L"; smooth = the right stick turns continuously; snap = it turns in\r\n"
             L"; steps of snap_turn_degrees (first person).\r\n"
             L"turn_mode = smooth\r\n"
+            L"; 1 = first person: while Lara holds a crate or cage the view faces\r\n"
+            L"; it and the stick does not turn you; looking about stays free.\r\n"
+            L"push_faces_object = 1\r\n"
             L"snap_turn_degrees = 30\r\n"
             L"; Smooth turning speed at full stick, degrees per second\r\n"
             L"; (30 to 360).\r\n"
@@ -1619,6 +1629,14 @@ namespace trlvr
         value = read_float(L"vr", L"sharpening", L"0", path);
         g_config.sharpening = std::isfinite(value)
             ? (value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value) : 0.0f;
+        value = read_float(L"vr", L"ambient_occlusion", L"0", path);
+        g_config.ambient_occlusion = std::isfinite(value)
+            ? (value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value) : 0.0f;
+        value = read_float(L"vr", L"ambient_occlusion_radius", L"0.5", path);
+        g_config.ambient_occlusion_radius = std::isfinite(value)
+            ? (value < 0.1f ? 0.1f : value > 1.5f ? 1.5f : value) : 0.5f;
+        g_config.ambient_occlusion_show =
+            read_bool(L"vr", L"ambient_occlusion_show", false, path);
         g_config.movie_widen_4x3 =
             read_bool(L"vr", L"movie_widen_4x3", true, path);
         value = read_float(L"vr", L"body_soft_stretch", L"0.12", path);
@@ -1949,6 +1967,9 @@ namespace trlvr
             value >= -180.0f && value <= 180.0f ? value : 0.0f;
         value = read_float(L"vr", L"menu_lara_up", L"0", path);
         g_config.menu_lara_up = value >= -1.5f && value <= 1.5f ? value : 0.0f;
+        value = read_float(L"vr", L"menu_model_distance", L"0.75", path);
+        g_config.menu_model_distance =
+            value >= 0.4f && value <= 1.0f ? value : 0.75f;
         value = read_float(L"vr", L"menu_scene_turn", L"0", path);
         g_config.menu_scene_turn =
             value >= -180.0f && value <= 180.0f ? value : 0.0f;
@@ -2076,6 +2097,8 @@ namespace trlvr
             GetPrivateProfileStringW(L"controls", L"turn_mode", L"smooth",
                                      turn, 32, path);
             g_config.snap_turn = _wcsicmp(turn, L"snap") == 0;
+            g_config.push_faces_object =
+                read_bool(L"controls", L"push_faces_object", true, path);
             const float degrees = read_float(L"controls",
                                              L"snap_turn_degrees", L"30",
                                              path);

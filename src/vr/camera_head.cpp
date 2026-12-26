@@ -122,6 +122,20 @@ namespace trlvr
         // and the light's glow stayed at the animated hand / chest).
         Mat4 g_fp_hand_delta[2] = { Mat4::identity(), Mat4::identity() };
         DWORD g_fp_hand_delta_tick[2] = { 0, 0 };
+        // How the drawn full body moved the bone under each piece of her
+        // gear (pistol left / right, grapple, binoculars, light), relative
+        // to her root. Without gesture controls the gear sits on the body
+        // the player sees instead of on the game's own (user 2026-12-25:
+        // the pistols came off her hips when walking sideways).
+        const int kGearMarker[5] = { 4, 6, 9, 16, 17 };
+        struct BodyGear
+        {
+            Mat4 move[5];
+            bool valid[5]{};
+            void* instance = nullptr;
+            DWORD tick = 0;
+        };
+        BodyGear g_body_gear;
         Mat4 g_fp_light_delta = Mat4::identity();
         DWORD g_fp_light_delta_tick = 0;
 
@@ -662,6 +676,24 @@ namespace trlvr
         DWORD g_first_person_bar_entered_at = 0;
         bool g_first_person_ledge_climbing = false;
         bool g_first_person_vine_climbing = false;
+        // Without gesture controls nothing ties the tracked hands to what
+        // she climbs or pushes (player report, 2026-12-24: "the hands we see
+        // don't reflect the actions"). Meanwhile her own animated hands are
+        // drawn, as with hands_on_controllers off.
+        bool g_first_person_own_hands = false;
+        // She has hold of a crate or cage ([controls] push_faces_object):
+        // the view faces it, the stick does not turn, and her stick
+        // directions stay about it wherever the head looks.
+        struct PushLock
+        {
+            bool holding = false;       // the retail push / pull state
+            bool active = false;        // the view is locked
+            bool started = false;
+            float hmd = 0.0f;           // the head's heading at the start
+            float heading = 0.0f;       // hers, in the camera convention
+            LARGE_INTEGER last{};
+        };
+        PushLock g_push_lock;
         // A one-handed "secure your grip" catch after a long jump: the
         // retail air-attach state is showing its button prompt.
         bool g_first_person_grip_precarious = false;
@@ -709,10 +741,78 @@ namespace trlvr
         // Main menu: the title scene's Lara, kept in front of the ruins
         // platform she stands on (vr_submit draw_menu_platform).
         const int kTitleLaraDraw = 5;
+        // The outfit screen's preview Lara, in front of the menu too.
+        const int kMenuModelDraw = 6;
+        // The outfit screen's preview Lara (a UIItemModel), last placed at
+        // this time on the menu panel.
+        const void* g_menu_model_instance = nullptr;
+        ULONGLONG g_menu_model_at = 0;
         bool title_lara_instance(const void* instance)
         {
             return instance && vr_menu_platform_active() &&
                    instance == *reinterpret_cast<void* const*>(0x01113154);
+        }
+        bool menu_model_instance(const void* instance)
+        {
+            return instance && instance == g_menu_model_instance &&
+                   GetTickCount64() - g_menu_model_at < 250;
+        }
+
+        // UIItemModel's per-frame placement (0x004EE9E0, this = the item):
+        // position, turn and size from the main camera's camera-to-world
+        // matrix and projection distance. It gets the menu panel's still
+        // camera for the length of the call.
+        typedef void(__fastcall* PFN_MenuModelPlace)(void*, void*);
+        PFN_MenuModelPlace g_menu_model_place = nullptr;
+        void __fastcall detour_menu_model_place(void* item, void* edx)
+        {
+            unsigned char* const cam = reinterpret_cast<unsigned char*>(
+                const_cast<void*>(kMainCamera));
+            float* const matrix =
+                reinterpret_cast<float*>(cam + kOffCwTransform);
+            float* const distance = reinterpret_cast<float*>(cam + 0x2B4);
+            const unsigned char* const it =
+                static_cast<const unsigned char*>(item);
+            const float z = float(*reinterpret_cast<const short*>(it + 0xE));
+            float still[16], still_distance = 0.0f;
+            if (!vr_menu_model_camera(z, still, &still_distance))
+            {
+                g_menu_model_place(item, edx);
+                return;
+            }
+            float saved[16];
+            const float saved_distance = *distance;
+            memcpy(saved, matrix, sizeof(saved));
+            memcpy(matrix, still, sizeof(still));
+            *distance = still_distance;
+            g_menu_model_place(item, edx);
+            memcpy(matrix, saved, sizeof(saved));
+            *distance = saved_distance;
+            const unsigned char* const data =
+                *reinterpret_cast<unsigned char* const*>(it + 0x48);
+            const unsigned char* const instance = data
+                ? *reinterpret_cast<unsigned char* const*>(data + 8) : nullptr;
+            if (!instance)
+                return;
+            static unsigned reports = 0;
+            if (reports < 6 && (instance != g_menu_model_instance ||
+                                GetTickCount64() - g_menu_model_at > 1000))
+            {
+                ++reports;
+                const float* const at =
+                    reinterpret_cast<const float*>(instance + 0x10);
+                const float* const size =
+                    reinterpret_cast<const float*>(instance + 0x50);
+                const float* const place =
+                    reinterpret_cast<const float*>(it + 0x10);
+                log("menu: preview model held on the menu panel at (%.0f, "
+                    "%.0f, %.0f), size %.3f %.3f %.3f; item place %.3f, %.3f "
+                    "depth %.0f, projection distance %.0f (game %.0f)", at[0],
+                    at[1], at[2], size[0], size[1], size[2], place[0],
+                    place[1], z, still_distance, saved_distance);
+            }
+            g_menu_model_instance = instance;
+            g_menu_model_at = GetTickCount64();
         }
         int carried_lara_draw_tag(bool carried)
         {
@@ -2607,6 +2707,8 @@ namespace trlvr
             g_first_person_bar_entered_at = 0;
             g_first_person_ledge_climbing = false;
             g_first_person_vine_climbing = false;
+            g_first_person_own_hands = false;
+            g_push_lock = PushLock{};
             g_last_ledge_visibility_mark[0] = ~0u;
             g_last_ledge_visibility_mark[1] = ~0u;
             g_current_hand_cpu_draw = -1;
@@ -2968,6 +3070,77 @@ namespace trlvr
         };
 
         void player_state_research(void* lara, const struct TraversalProbe& probe);
+        bool retail_weapons_out();
+
+        // Once a frame: is she hanging, climbing or holding a crate, and
+        // are her own hands the ones to show?
+        void first_person_hold_update(const TraversalProbe& probe)
+        {
+            bool hanging = probe.ledge_hanging || probe.bar_hanging ||
+                           probe.vine_climbing;
+            bool pushing = false;
+            uintptr_t found = 0;
+            __try
+            {
+                const unsigned char* player =
+                    *reinterpret_cast<unsigned char* const*>(0x0111713C);
+                const unsigned char* state = player
+                    ? *reinterpret_cast<unsigned char* const*>(
+                          player - 0x70 + 4) : nullptr;
+                for (int depth = 0; depth < 5 && state; ++depth)
+                {
+                    // Retail vtables, from the states' own constructors.
+                    const uintptr_t v =
+                        *reinterpret_cast<const uintptr_t*>(state);
+                    if (v == 0x00F059B0 ||      // PushPullIdle
+                        v == 0x00F059C4)        // PushPullAttach
+                    {
+                        pushing = true;
+                        found = v;
+                    }
+                    if (v == 0x00F05804 ||      // LedgeClimb
+                        v == 0x00F058A4 ||      // HPoleFastTraverse
+                        (v >= 0x00F059FC && v <= 0x00F05AB0 &&
+                         (v - 0x00F059FC) % 0x14 == 0)) // Rope...
+                    {
+                        hanging = true;
+                        found = v;
+                    }
+                    const unsigned char* super =
+                        *reinterpret_cast<unsigned char* const*>(state + 8);
+                    if (super == state)
+                        break;
+                    state = super;
+                }
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER)
+            {
+                pushing = false;
+            }
+            // Kept for a moment between two states of the same hold.
+            static ULONGLONG hold_at = 0, push_at = 0;
+            const ULONGLONG now = GetTickCount64();
+            if (hanging || pushing)
+                hold_at = now;
+            if (pushing)
+                push_at = now;
+            const bool own = config().hands_on_controllers &&
+                !config().gesture_controls && !retail_weapons_out() &&
+                hold_at && now - hold_at < 150;
+            const bool holding = push_at && now - push_at < 150;
+            if (own != g_first_person_own_hands)
+                log("first-person: Lara's own hands %s (%s, vtable %p)",
+                    own ? "shown while she holds on" : "off, tracked again",
+                    pushing ? "pushing" : hanging ? "climbing" : "let go",
+                    reinterpret_cast<void*>(found ? found
+                                                  : probe.state_vtable));
+            if (holding != g_push_lock.holding)
+                log("first-person: crate %s (vtable %p)",
+                    holding ? "taken hold of" : "let go",
+                    reinterpret_cast<void*>(found));
+            g_first_person_own_hands = own;
+            g_push_lock.holding = holding;
+        }
         // owner: the instance whose states are read; null = the first-
         // person Lara (third person passes Lara for the animation log).
         TraversalProbe first_person_traversal_probe(void* owner = nullptr)
@@ -4205,6 +4378,7 @@ namespace trlvr
                         traversal.state_id,
                         reinterpret_cast<void*>(traversal.state_vtable));
                 g_first_person_vine_climbing = traversal.vine_climbing;
+                first_person_hold_update(traversal);
                 g_first_person_horizontal_ledge =
                     traversal.ledge_hanging;
                 first_person_filter_anchor(raw_head, matrices,
@@ -6351,7 +6525,8 @@ namespace trlvr
                                      const Mat4& controller_in)
         {
             // Immersive controls off: her animated hands, untracked.
-            if (!config().hands_on_controllers)
+            if (!config().hands_on_controllers ||
+                (g_first_person_active && g_first_person_own_hands))
                 return Mat4::identity();
             Mat4 controller = controller_in;
             // On the mounted gun's handles: the hand stays where it took
@@ -7287,7 +7462,15 @@ namespace trlvr
         {
             int gear = -1;
             const bool long_gun_out = laras_long_gun_held();
-            if (link_marker == 4 &&
+            // Without gestures: only on the drawn body (below).
+            const bool on_body = !config().gesture_controls &&
+                g_body_gear.instance == g_first_person_instance &&
+                g_body_gear.tick && GetTickCount() - g_body_gear.tick < 250;
+            if (on_body && (link_marker == 4 || link_marker == 6) &&
+                weapon_is_pistol(name) &&
+                (!retail_weapons_out() || long_gun_out))
+                gear = link_marker == 4 ? 0 : 1;
+            else if (link_marker == 4 &&
                 weapon_is_pistol(name) &&
                 config().gesture_controls &&
                 (!vr_input_holster_hand_drawn(true) || long_gun_out))
@@ -7390,6 +7573,10 @@ namespace trlvr
                 k.matrices = nullptr;
             }
 
+            const bool with_body = on_body && g_body_gear.valid[gear] &&
+                link_marker == kGearMarker[gear];
+            if (gear < 2 && !config().gesture_controls && !with_body)
+                return false;
             const float stick_turn = vr_input_first_person_turn() -
                                      g_first_person_stick_start;
             const float player_yaw = wrap_pi(
@@ -7465,7 +7652,7 @@ namespace trlvr
             for (int axis = 0; axis < 3; ++axis)
                 placed = placed && std::isfinite(target[axis]);
 
-            if (held_item < 0 && !placed &&
+            if (!with_body && held_item < 0 && !placed &&
                 fabsf(yaw_delta) < 0.002f && distance_sq < 0.25f &&
                 fabsf(belt_height) < 0.01f)
                 return false;
@@ -7496,7 +7683,49 @@ namespace trlvr
             }
 
             Mat4 draw_delta = belt_delta;
-            if (held_item >= 0)
+            if (with_body)
+            {
+                // With the bone it hangs on, but rigid: the body may be
+                // squashed to the headset's height, the gun is not.
+                const Mat4 move = translation(-root[0], -root[1], -root[2]) *
+                    g_body_gear.move[gear] *
+                    translation(root[0], root[1], root[2]);
+                const Mat4 own = matrix_from_floats(child_matrices);
+                const Mat4 there = own * move;
+                Mat4 turn = move;
+                turn.m[3][0] = turn.m[3][1] = turn.m[3][2] = 0.0f;
+                for (int column = 0; column < 3; ++column)
+                {
+                    const float length = sqrtf(
+                        turn.m[0][column] * turn.m[0][column] +
+                        turn.m[1][column] * turn.m[1][column] +
+                        turn.m[2][column] * turn.m[2][column]);
+                    if (!(length > 0.1f) || !std::isfinite(length))
+                        return false;
+                    for (int row = 0; row < 3; ++row)
+                        turn.m[row][column] /= length;
+                }
+                draw_delta = translation(-own.m[3][0], -own.m[3][1],
+                                         -own.m[3][2]) * turn *
+                    translation(there.m[3][0], there.m[3][1],
+                                there.m[3][2]);
+                static bool said[5]{};
+                if (!said[gear])
+                {
+                    said[gear] = true;
+                    const float metre = tune_world_scale();
+                    log("first-person: %s sits on her drawn body (marker "
+                        "%d, moved %.2f m, %+.2f up)", name, link_marker,
+                        metre > 0.0f ? sqrtf(
+                            (there.m[3][0] - own.m[3][0]) *
+                                (there.m[3][0] - own.m[3][0]) +
+                            (there.m[3][1] - own.m[3][1]) *
+                                (there.m[3][1] - own.m[3][1])) / metre : 0.0f,
+                        metre > 0.0f
+                            ? (there.m[3][2] - own.m[3][2]) / metre : 0.0f);
+                }
+            }
+            else if (held_item >= 0)
             {
                 const Mat4 source_pose =
                     matrix_from_floats(child_matrices) * belt_delta;
@@ -9778,6 +10007,94 @@ namespace trlvr
         // by the hand loop, used by the full-body draw).
         const char* g_fp_finger_block[2] = { nullptr, nullptr };
 
+        // The bone one of an instance's model markers hangs on, as retail's
+        // GetHMarkerTransform (0x00425800) finds it: the marker lists at
+        // instance +0x9C, the current model's first. -1 = none.
+        int instance_marker_bone(void* instance, int marker)
+        {
+            __try
+            {
+                const unsigned char* inst =
+                    static_cast<const unsigned char*>(instance);
+                const unsigned char* info =
+                    *reinterpret_cast<unsigned char* const*>(inst + 0x9C);
+                const unsigned char* object =
+                    *reinterpret_cast<unsigned char* const*>(inst + 0x94);
+                if (!info || !object)
+                    return -1;
+                const int models =
+                    *reinterpret_cast<const short*>(object + 0x18);
+                const int current =
+                    *reinterpret_cast<const signed char*>(inst + 0xB1);
+                for (int i = 0; i < models && i < 32; ++i)
+                {
+                    const int m = i == 0 ? current : i == current ? 0 : i;
+                    if (m < 0 || m >= models)
+                        continue;
+                    const unsigned char* e = info + m * 16;
+                    const unsigned char* shape =
+                        *reinterpret_cast<unsigned char* const*>(e);
+                    const int shapes = *reinterpret_cast<const int*>(e + 4);
+                    for (int k = 0; shape && k < shapes && k < 512; ++k)
+                        if (shape[k * 8 + 2] == 8 &&
+                            *reinterpret_cast<const int*>(
+                                *reinterpret_cast<unsigned char* const*>(
+                                    shape + k * 8 + 4) + 4) == marker)
+                            return shape[k * 8 + 3];
+                    const unsigned char* mark =
+                        *reinterpret_cast<unsigned char* const*>(e + 8);
+                    const int marks = *reinterpret_cast<const int*>(e + 12);
+                    for (int k = 0; mark && k < marks && k < 512; ++k)
+                        if (*reinterpret_cast<const int*>(
+                                mark + k * 0x20 + 4) == marker)
+                            return *reinterpret_cast<const int*>(
+                                mark + k * 0x20);
+                }
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+            return -1;
+        }
+
+        // Keeps how the drawn body moved the bones under her gear.
+        void body_gear_store(void* instance, int count, const Mat4* xform)
+        {
+            g_body_gear.tick = 0;
+            float root[3]{};
+            __try
+            {
+                memcpy(root, static_cast<const unsigned char*>(instance) +
+                       0x10, sizeof(root));
+            }
+            __except(EXCEPTION_EXECUTE_HANDLER)
+            {
+                return;
+            }
+            static int reported[5] = { -2, -2, -2, -2, -2 };
+            for (int gear = 0; gear < 5; ++gear)
+            {
+                const int bone =
+                    instance_marker_bone(instance, kGearMarker[gear]);
+                const bool ok = bone >= 0 && bone < count;
+                g_body_gear.valid[gear] = ok;
+                if (ok)
+                    g_body_gear.move[gear] =
+                        translation(root[0], root[1], root[2]) *
+                        xform[bone] *
+                        translation(-root[0], -root[1], -root[2]);
+                if (reported[gear] != bone)
+                {
+                    reported[gear] = bone;
+                    log("first-person: gear marker %d hangs on bone %d",
+                        kGearMarker[gear], bone);
+                }
+            }
+            g_body_gear.instance = instance;
+            const DWORD now = GetTickCount();
+            g_body_gear.tick = now ? now : 1;
+        }
+
         void first_person_draw_full_body(
             void* instance, int a2, float a3, int a4, int a5, void* model,
             float a7, void* colour, void* transform, void* draw_model,
@@ -10362,6 +10679,9 @@ namespace trlvr
                 const Mat4 moved = matrix_from_floats(saved[seg]) * xform[seg];
                 memcpy(matrices + seg * 16, &moved.m[0][0], sizeof(moved.m));
             }
+
+            if (!config().gesture_controls)
+                body_gear_store(instance, count, xform);
 
             // Virtual (blended) segments: blend their two bones' world
             // post-transforms and apply that to the stored blend. Bones that
@@ -20452,7 +20772,8 @@ namespace trlvr
                 // carry, the push and the soft parts).
                 rear_soft_prepare(instance);
                 const int outer_cpu_draw = g_current_hand_cpu_draw;
-                g_current_hand_cpu_draw = title_lara_instance(instance)
+                g_current_hand_cpu_draw = menu_model_instance(instance)
+                    ? kMenuModelDraw : title_lara_instance(instance)
                     ? kTitleLaraDraw : carried_lara_draw_tag(carried);
                 g_draw_instance(instance, a2, a3, a4, a5, model, a7,
                                 colour, transform);
@@ -20488,7 +20809,8 @@ namespace trlvr
             // 2026-10-12: hands / body did not show): her own animated
             // hands and body are drawn (first_person_hand_delta is the
             // identity), and lost controller tracking does not hide them.
-            const bool animated_hands = !config().hands_on_controllers;
+            const bool animated_hands = !config().hands_on_controllers ||
+                                        g_first_person_own_hands;
             Mat4 controllers[2];
             if (animated_hands)
             {
@@ -20497,7 +20819,7 @@ namespace trlvr
                                                             &controllers[hand]))
                         controllers[hand] = Mat4::identity();
                 if (!diag[3]++)
-                    log("first-person: immersive controls off -- Lara's own "
+                    log("first-person: Lara's own "
                         "animated hands%s are drawn", config().first_person_full_body
                         ? " and body" : "");
             }
@@ -21107,7 +21429,8 @@ namespace trlvr
                 // Finger tracking: not while the hand holds a ledge or a
                 // weapon (the game's own grip pose is right there).
                 g_fp_finger_block[hand] =
-                    grip.held ? "holding a ledge or bar"
+                    g_first_person_own_hands ? "her own animated hands"
+                    : grip.held ? "holding a ledge or bar"
                     : camera_bike_hand_on_bar(hand) ? "holding the handlebar"
                     : weapon_drawn_in_hand(hand) ? "a weapon in that hand"
                     : laras_long_gun_held() ? "a long gun is held"
@@ -21321,6 +21644,11 @@ namespace trlvr
         {
             if (!g_first_person_turn_ready)
                 return false;
+            if (g_push_lock.active)
+            {
+                *heading = g_push_lock.heading;
+                return true;
+            }
             const float stick_turn =
                 vr_input_first_person_turn() - g_first_person_stick_start;
             const float view = wrap_heading(
@@ -21358,7 +21686,7 @@ namespace trlvr
                                : "instant turn to stick direction");
                 }
                 float right = 0.0f, forward = 0.0f;
-                if (!combat &&
+                if (!combat && !g_push_lock.active &&
                     g_first_person_traversal == TraversalGround &&
                     g_first_person_turn_ready &&
                     g_first_person_actor_offset_valid &&
@@ -22071,6 +22399,7 @@ namespace trlvr
                 const float wanted = wrap_heading(
                     camera_heading + g_first_person_actor_camera_offset);
                 if (!g_first_person_move_driven &&
+                    !g_push_lock.active && // the crate owns her facing
                     !g_first_person_combat_locomotion &&
                     fabsf(wrap_pi(current - wanted)) >= 0.002f)
                     *actor_heading = wanted;
@@ -22091,6 +22420,70 @@ namespace trlvr
             {
                 // First-person resolve will reject a stale actor next frame.
             }
+        }
+
+        // Holding a crate: brings the view round to her heading and keeps
+        // it there. The head still looks about freely.
+        void push_lock_update()
+        {
+            PushLock& p = g_push_lock;
+            float heading = 0.0f;
+            bool ok = p.holding && config().push_faces_object &&
+                g_first_person_instance;
+            if (ok)
+            {
+                __try
+                {
+                    heading = *reinterpret_cast<const float*>(
+                        static_cast<const unsigned char*>(
+                            g_first_person_instance) + kOffInstanceHeading);
+                    ok = std::isfinite(heading);
+                }
+                __except(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    ok = false;
+                }
+            }
+            if (!ok)
+            {
+                p.active = p.started = false;
+                return;
+            }
+            LARGE_INTEGER now{}, frequency{};
+            QueryPerformanceCounter(&now);
+            QueryPerformanceFrequency(&frequency);
+            float dt = p.started && frequency.QuadPart
+                ? float(double(now.QuadPart - p.last.QuadPart) /
+                        double(frequency.QuadPart)) : 0.0f;
+            dt = fminf(fmaxf(dt, 0.0f), 0.1f);
+            p.last = now;
+            // Retail's own relation (zDir = lagZ + stick + 180 deg), not the
+            // measured offset: about 1 session in 13 measured that while
+            // she was turned away from the camera.
+            p.heading = wrap_heading(heading + 3.14159265f);
+            const float body = wrap_heading(g_first_person_base_heading +
+                g_first_person_turn_sign *
+                (vr_input_first_person_turn() - g_first_person_stick_start));
+            const bool first = !p.started;
+            if (first)
+            {
+                p.started = true;
+                p.hmd = first_person_hmd_heading();
+            }
+            // Whichever way the player stands in the room, what was
+            // straight ahead at the grab becomes the crate.
+            const float off = wrap_pi(p.heading +
+                g_first_person_turn_sign * p.hmd - body);
+            const float part = config().snap_turn
+                ? 1.0f : 1.0f - expf(-dt / 0.10f);
+            g_first_person_base_heading = wrap_heading(
+                g_first_person_base_heading + off * part);
+            p.active = true;
+            if (first)
+                log("first-person: view turned %.0f deg to face the crate "
+                    "(Lara %.0f deg, her measured offset %.0f)",
+                    off * 57.2957795f, heading * 57.2957795f,
+                    g_first_person_actor_camera_offset * 57.2957795f);
         }
 
         void first_person_drive_game_heading(void* cam, float* rotation,
@@ -22208,6 +22601,7 @@ namespace trlvr
                     log("forklift: the view turns with the forklift");
                 had = ok;
             }
+            push_lock_update();
             const float hmd_heading = first_person_hmd_heading();
             // Lara's steering and jump animations can rewrite the engine
             // heading by more than 180 degrees. First person keeps its own
@@ -22222,8 +22616,9 @@ namespace trlvr
             // viewing yaw is therefore the opposite Euler change from the
             // positive right-stick Euler turn calibrated above. Matching the
             // HMD view here also gives Lara and gameplay the same heading.
-            const float wanted = wrap_heading(
-                body_heading - g_first_person_turn_sign * hmd_heading);
+            const float wanted = g_push_lock.active ? g_push_lock.heading
+                : wrap_heading(
+                      body_heading - g_first_person_turn_sign * hmd_heading);
 
             // Build the visible camera at the stick/mouse-controlled body
             // heading. The already-proven full HMD matrix is composed later,
@@ -28899,6 +29294,11 @@ namespace trlvr
         return g_first_person_active && g_first_person_bar_hanging;
     }
 
+    bool camera_first_person_push_locked()
+    {
+        return g_first_person_active && g_push_lock.active;
+    }
+
     bool camera_first_person_ledge_climbing()
     {
         return g_first_person_active && g_first_person_ledge_climbing;
@@ -29179,7 +29579,8 @@ namespace trlvr
             // Third-person controller hands (camera_third_person_hand_scale).
             if (!g_first_person_active && (tag.hand == 2 || tag.hand == 3 ||
                                            tag.hand == kCarriedLaraDraw ||
-                                           tag.hand == kTitleLaraDraw))
+                                           tag.hand == kTitleLaraDraw ||
+                                           tag.hand == kMenuModelDraw))
                 return tag.hand;
             return -1;
         }
@@ -29844,6 +30245,17 @@ namespace trlvr
                          "CAMERA_CalculateWCTransform"))
         {
             g_original = (PFN_CalcWC)tramp;
+        }
+        if (config().hmd_drives_camera)
+        {
+            static const unsigned char kMenuModelSig[] = {
+                0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 };
+            tramp = nullptr;
+            if (hook_install((void*)0x004EE9E0,
+                             (void*)&detour_menu_model_place, &tramp,
+                             kMenuModelSig, sizeof(kMenuModelSig),
+                             "UIItemModel placement (menu preview Lara)"))
+                g_menu_model_place = (PFN_MenuModelPlace)tramp;
         }
 
         // Third-person immersive draws controller hands from this hook too.

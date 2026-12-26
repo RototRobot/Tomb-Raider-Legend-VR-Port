@@ -141,6 +141,10 @@ namespace trlvr
         bool g_snap_turn_armed = true;
         // Physical crouch holding the crouch key, and when it last ended.
         bool g_physical_crouch = false;
+        // Hand calibration or holster setup ran: how low the headset was
+        // when it ended is not a crouch (user 2026-12-26).
+        bool g_crouch_after_setup = false;
+        float g_crouch_base = 0.0f;
         ULONGLONG g_physical_stand_at = 0;
         // Physical triggers (left, right), as last sampled in gameplay.
         bool g_trigger_held[2] = { false, false };
@@ -947,10 +951,28 @@ namespace trlvr
         // (metres, HMD-yaw body frame as vr_controller_body_position).
         // Lower edge raised from -0.35 m (user 2026-10-12: reaching for the
         // medipack or the chest light drew the long gun).
+        // Again from -0.20 m (user 2026-12-26: it reached down into the
+        // chest); the logged long gun draws go down to about -0.15 m.
         bool in_shoulder_zone(float right, float up, float forward)
         {
-            return forward <= 0.0f && up >= -0.20f && up <= 0.25f &&
+            return forward <= 0.0f && up >= -0.155f && up <= 0.25f &&
                    fabsf(right) <= 0.45f;
+        }
+
+        // Something the player put on the chest is under this hand: the
+        // light (left hand), or a pistol holster moved up there (its inner
+        // part; the zone itself is large). It wins over the shoulder.
+        bool chest_gear_claims(bool left, float right, float up,
+                               float forward, const VrHolsterZone& zone)
+        {
+            if (left && left_hand_at_chest())
+                return true;
+            VrHolsterZone inner = zone;
+            inner.radius_x *= 0.7f;
+            inner.radius_y *= 0.7f;
+            inner.radius_z *= 0.7f;
+            return vr_gesture_in_holster_zone(left, right, up, forward,
+                                              &inner);
         }
 
         void reset_holster_gesture()
@@ -1130,7 +1152,9 @@ namespace trlvr
                     // stays down, so no new press can happen until it is
                     // put back, thrown or used.
                     if (holding && grip_pressed && !pouch &&
-                        ((!pouch && in_shoulder_zone(right, up, forward)) ||
+                        ((!pouch && in_shoulder_zone(right, up, forward) &&
+                          !chest_gear_claims(left, right, up, forward,
+                                             zone)) ||
                          vr_gesture_in_holster_zone(left, right, up, forward,
                                                     &zone)))
                     {
@@ -1413,7 +1437,8 @@ namespace trlvr
                 // Shoulder: the long gun. Draw it (selecting it first), swap
                 // to it from the pistols, or put it away if already out.
                 if (grip_pressed && !toggled_this_frame &&
-                    in_shoulder_zone(right, up, forward))
+                    in_shoulder_zone(right, up, forward) &&
+                    !chest_gear_claims(left, right, up, forward, zone))
                 {
                     g_holster_grip_consumed[hand] = true;
                     toggled_this_frame = true;
@@ -2660,6 +2685,7 @@ namespace trlvr
         // left-stick slide, with X + menu for the PDA -- gear is the left
         // stick's radial menu again).
         ComplexButton g_complex_x;
+        ComplexButton g_complex_menu;   // the Reverb G2's right menu button
         bool underworld_scheme() { return config().control_scheme == 2; }
 
         void pulse(int logical, ULONGLONG now)
@@ -2763,6 +2789,7 @@ namespace trlvr
                 g_complex_stick[0] = g_complex_stick[1] = ComplexButton{};
                 g_complex_face = ComplexButton{};
                 g_complex_x = ComplexButton{};
+                g_complex_menu = ComplexButton{};
                 g_trigger_down[0] = g_trigger_down[1] = false;
                 g_squeeze_down[0] = g_squeeze_down[1] = false;
                 g_menu_hold = MenuHold{};
@@ -2794,10 +2821,11 @@ namespace trlvr
             // is the menu button where the controller has one (Touch,
             // Reverb G2); where it has none it stays the long press, unless
             // the stick was pushed for the radial menu meanwhile.
-            // Not the Reverb G2: SteamVR keeps the WMR menu button for its
-            // dashboard and never passes it on (1.1.0 test, 2026-10-27: no
-            // "menu tapped" in the log, no way to pause) -- pause stays the
-            // left stick's long press there, as in 1.0.0.
+            // Reverb G2: with Microsoft's driver SteamVR keeps the menu
+            // button for its dashboard and never passes it on (1.1.0 test,
+            // 2026-10-27), so the sticks keep pause and the settings panel
+            // there. The Oasis driver does pass both on (2026-12-26): they
+            // work as well, below.
             const bool left_menu = left == XrControllerTouch;
             bool left_stick = xr_input_button(0, XrButtonStick);
             {
@@ -2850,7 +2878,7 @@ namespace trlvr
             // Not while both sticks are in (the overlay gesture).
             held[kLogicalStickHeld] = left_stick &&
                 !(g_both_sticks_since && xr_input_button(1, XrButtonStick));
-            if (left_menu)
+            if (left_menu || left == XrControllerHpReverb)
             {
                 // [vr] overlay_vr_open_hold (Underworld's start hold): with
                 // the settings overlay closed the menu button is kept from
@@ -2885,6 +2913,20 @@ namespace trlvr
                         log("controls: menu held, but the settings overlay "
                             "is not up yet");
                 }
+            }
+            // Reverb G2, right menu button: PDA, held: recentre. (The
+            // Touch's belongs to the system.)
+            {
+                const bool down = right == XrControllerHpReverb &&
+                    xr_input_button(1, XrButtonMenu);
+                if (down && !g_complex_menu.down)
+                {
+                    static unsigned reports = 0;
+                    if (reports++ < 8)
+                        log("controls: right menu button pressed");
+                }
+                complex_update(g_complex_menu, down, now, GamePda, -1,
+                               GameRecentre);
             }
             // Right stick, control_scheme = controller (immersive): a quick
             // hold (view_switch_hold) switches the view, a click recentres, a
@@ -2988,6 +3030,7 @@ namespace trlvr
                 g_complex_stick[0] = g_complex_stick[1] = ComplexButton{};
                 g_complex_face = ComplexButton{};
                 g_complex_x = ComplexButton{};
+                g_complex_menu = ComplexButton{};
                 g_view_switch_request = false;
                 g_seat_drag = false;
                 for (int i = 0; i < kLogicalCount; ++i)
@@ -4399,6 +4442,7 @@ namespace trlvr
         }
         if (vr_hand_calibration_active())
         {
+            g_crouch_after_setup = true;
             if (menu)
                 vr_hand_calibration_cancel("menu opened");
             else
@@ -4599,6 +4643,7 @@ namespace trlvr
 
         if (tune_gear_tuning_active())
         {
+            g_crouch_after_setup = true;
             // Every game output stays released; only recentre and the two
             // triggers mean anything. Grips are ignored entirely.
             Button& recentre_button = g_game[GameRecentre];
@@ -5911,7 +5956,9 @@ namespace trlvr
                 // One full stick gives smooth_turn_speed degrees/second
                 // (120 by default), with the existing fine-control dead
                 // zone and response curve.
-                if (config().snap_turn)
+                if (camera_first_person_push_locked())
+                    g_snap_turn_armed = false; // no turn left over on release
+                else if (config().snap_turn)
                 {
                     // One step per push past 0.6, re-armed under 0.3.
                     if (g_snap_turn_armed && fabsf(x) >= 0.6f)
@@ -5997,10 +6044,23 @@ namespace trlvr
         // and she stays down after standing up, one pulse stands her up.
         {
             const float scale = tune_world_scale();
-            const float drop = scale > 0.0f ? vr_head_drop() / scale : 0.0f;
+            const float head_drop =
+                scale > 0.0f ? vr_head_drop() / scale : 0.0f;
             const bool eligible = config().physical_crouch &&
                 immersive_first_person && !menu &&
                 camera_first_person_grounded();
+            // After a setup the crouch counts from where the head was then,
+            // and from higher as soon as the head comes up.
+            if (g_crouch_after_setup && eligible)
+            {
+                g_crouch_after_setup = false;
+                g_crouch_base = fmaxf(head_drop, 0.0f);
+                if (g_crouch_base > 0.05f)
+                    log("controls: setup ended with the headset %.2f m "
+                        "down; crouch counts from there", g_crouch_base);
+            }
+            g_crouch_base = fmaxf(0.0f, fminf(g_crouch_base, head_drop));
+            const float drop = head_drop - g_crouch_base;
             const float stick = sqrtf(g_move_raw[0] * g_move_raw[0] +
                                       g_move_raw[1] * g_move_raw[1]);
             const ULONGLONG t = GetTickCount64();
@@ -6055,6 +6115,11 @@ namespace trlvr
     bool vr_input_physical_crouch_held()
     {
         return g_physical_crouch;
+    }
+
+    bool vr_input_two_menu_buttons()
+    {
+        return g_logged_kind[1] == XrControllerHpReverb;
     }
 
     VrControllerStyle vr_input_controller_style()

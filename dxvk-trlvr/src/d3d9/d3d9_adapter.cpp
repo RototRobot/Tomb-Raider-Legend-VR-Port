@@ -164,10 +164,9 @@ namespace dxvk {
     // AMD/Intel's driver hack for RESZ
     // (also advertised in D3D8 by AMD drivers,
     // not advertised at all by modern Intel drivers)
+    // TRL VR: works on every vendor here (see D3DRS_POINTSIZE).
     if (unlikely(rt && CheckFormat == D3D9Format::RESZ && surface))
-      return isAmd
-        ? D3D_OK
-        : D3DERR_NOTAVAILABLE;
+      return D3D_OK;
 
     // Nvidia/Intel's driver hack for ATOC
     if (unlikely(CheckFormat == D3D9Format::ATOC && surface))
